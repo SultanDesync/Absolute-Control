@@ -558,7 +558,7 @@ namespace AbsoluteControl::Runtime
                         }
                         if (allowed) {
                             FlightOutput::Apply(*flight, frame, { signals->managerAddress, signals->clusterAddress },
-                                frame.boost || *boostButton, mouseSteeringOwned, now);
+                                frame.boost || *boostButton, mouseSteeringOwned, observation.targeting, now);
                             // Strafing needs the game's flight mode key held, and the lever's boost
                             // zone presses the booster key.
                             held->Set(strafeKey, kStrafeOwner, frame.strafeModifier);

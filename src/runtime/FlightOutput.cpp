@@ -74,6 +74,7 @@ namespace AbsoluteControl::Runtime::FlightOutput
         float g_burstValue{};
         std::uint64_t g_burstUntil{};
         std::uint64_t g_lastAimTime{};
+        bool g_targetingReleased{}; // Last Targeting Mode state Apply saw, for the log.
         bool g_sourceChecked{};
         bool g_splitLogged{};
         std::uintptr_t g_lastSource{};
@@ -546,7 +547,7 @@ namespace AbsoluteControl::Runtime::FlightOutput
     }
 
     void Apply(const FlightConfig& config, const FlightFrame& frame, const Target& target,
-        bool boostHeld, bool mouseSteeringOwned, std::uint64_t now)
+        bool boostHeld, bool mouseSteeringOwned, bool targeting, std::uint64_t now)
     {
         float current{};
         if (!target.cluster || !ReadFloat(target.cluster + kThrottleTarget, current) || !std::isfinite(current)) {
@@ -592,16 +593,25 @@ namespace AbsoluteControl::Runtime::FlightOutput
             g_verticalActive = frame.verticalActive ? 1 : 0;
         }
         const bool steer = frame.pitchYawBound && !mouseSteeringOwned;
-        const bool throughAim = steer && config.reticle == ReticleMode::FlightStick && source;
+        // In Targeting Mode the aim point belongs to the game's auto-aim. The stick still
+        // steers, through the pitch and yaw lanes, even when it normally steers by the aim.
+        const bool ownAim = source && !mouseSteeringOwned && !targeting;
+        const bool throughAim = steer && ownAim && config.reticle == ReticleMode::FlightStick;
         g_yawBits = std::bit_cast<std::uint32_t>(frame.yaw);
         g_pitchBits = std::bit_cast<std::uint32_t>(frame.pitch);
         g_yawActive = steer && !throughAim ? 1 : 0;
         g_pitchActive = steer && !throughAim ? 1 : 0;
-        // Written every tick, so stray mouse movement can't shift the reticle. With
-        // AbsoluteZero installed the mouse steers and the aim point is left to it.
+        if (targeting != g_targetingReleased) {
+            g_targetingReleased = targeting;
+            Log::Event("flight_aim_released", std::format("targeting={} reticle={}", targeting ? 1 : 0,
+                static_cast<int>(config.reticle)));
+        }
+        // Written every tick otherwise, so stray mouse movement can't shift the reticle. With
+        // AbsoluteZero installed the mouse steers and the aim point is left to it. Leaving
+        // Targeting Mode, the chase carries the reticle back from wherever auto-aim left it.
         if (throughAim) SteerAim(source, frame.yaw * config.aimSensitivity, frame.pitch * config.aimSensitivity, now);
-        else if (source && !mouseSteeringOwned && config.reticle == ReticleMode::OwnAxes) SteerAim(source, frame.aimYaw, frame.aimPitch, now);
-        else if (source && !mouseSteeringOwned && config.reticle == ReticleMode::Centred) SteerAim(source, 0.0F, 0.0F, now);
+        else if (ownAim && config.reticle == ReticleMode::OwnAxes) SteerAim(source, frame.aimYaw, frame.aimPitch, now);
+        else if (ownAim && config.reticle == ReticleMode::Centred) SteerAim(source, 0.0F, 0.0F, now);
         else g_lastAimTime = now;
 
         // Throttle.
