@@ -222,6 +222,7 @@ namespace AbsoluteControl::Runtime
         bool allowThrottleBoostZone{ false };
         bool hasStickPitchYaw{ false };
         bool hasStickRoll{ false };
+        bool hasStickStrafe{ false };
     };
 
     // Evaluates 6DoF translation + rotation using 3-tier per-axis priority:

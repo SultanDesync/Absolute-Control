@@ -508,6 +508,22 @@ namespace
         CHECK(Near(arrowOnOther.thrust.y, -0.4F, 0.001F));
         CHECK(Near(arrowOnOther.thrust.x, 0.0F, 0.001F));
         CHECK(Near(arrowOnOther.rotation.x, 0.6F, 0.001F));
+
+        // 6. hasStickStrafe tracks whether native, 6DoF, or Arrow strafe axes are bound (for KBM Space+W/S fallback).
+        DecoupledFlightConfig noStrafeCfg;
+        FlightConfig noStrafeFc;
+        CHECK(!EvaluateDecoupledInputs(noStrafeCfg, false, {}, {}, std::nullopt, noStrafeFc, {}, true).hasStickStrafe);
+        FlightConfig nativeStrafeFc;
+        nativeStrafeFc.strafeLateral = ParseAxisBinding("StrafeSideways", "Left@0x30");
+        CHECK(EvaluateDecoupledInputs(noStrafeCfg, false, {}, {}, std::nullopt, nativeStrafeFc, {}, true).hasStickStrafe);
+        DecoupledFlightConfig decStrafeCfg;
+        decStrafeCfg.vertical.binding = ParseAxisBinding("DecoupledVertical", "Left@0x31");
+        CHECK(EvaluateDecoupledInputs(decStrafeCfg, false, {}, {}, std::nullopt, noStrafeFc, {}, true).hasStickStrafe);
+        DecoupledFlightConfig arrowStrafeCfg;
+        arrowStrafeCfg.arrowBespokeInputs = true;
+        arrowStrafeCfg.arrowLateral.binding = ParseAxisBinding("ArrowLateral", "Left@0x30");
+        CHECK(!EvaluateDecoupledInputs(arrowStrafeCfg, false, {}, {}, std::nullopt, noStrafeFc, {}, true).hasStickStrafe);
+        CHECK(EvaluateDecoupledInputs(arrowStrafeCfg, true, {}, {}, std::nullopt, noStrafeFc, {}, true).hasStickStrafe);
         return true;
     }
 

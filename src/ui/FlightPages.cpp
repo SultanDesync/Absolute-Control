@@ -1270,13 +1270,13 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
         std::vector<Row> DecoupledInputsRows()
         {
             constexpr std::string_view kSixDofAxisDesc =
-                "Dedicated 6DoF axis (active only in Doc Hudson's 6DoF mode; native flight stays on Throttle/Flight Axes).";
+                "Dedicated 6DoF axis (used only while 6DoF flight is active; stock flight stays on Throttle and Flight Axes).";
             constexpr std::string_view kArrowAxisDesc =
                 "Optional Arrow-only override when Arrow bespoke inputs are enabled (falls back to 6DoF, then native).";
 
             std::vector<Row> rows;
-            rows.push_back(Header("decoupled-inputs-about", "6DoF / Doc Hudson's Inputs (HOSAS)",
-                "Lets you keep HOTAS Throttle for native flight and bind dual sticks here for 6DoF."));
+            rows.push_back(Header("decoupled-inputs-about", "6DoF Inputs (HOSAS)",
+                "Optional dedicated dual-stick axes for 6DoF flight. Leave unbound to reuse your Throttle and Flight Axes."));
             AddDecoupledAxis(rows, "decoupled-fwd", "6DoF Forward / Retro thrust",
                 "Centered dual-stick axis for forward and reverse acceleration.", "DecoupledForward", kSixDofAxisDesc);
             AddDecoupledAxis(rows, "decoupled-lat", "6DoF Lateral thrust",
@@ -1355,7 +1355,7 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
                 rows.push_back(Line("import-from", "Set up", "Nothing was imported from AbsoluteHOTAS.", "In this menu"));
             }
             rows.push_back(Header("fresh-group", "Start fresh", "More reliable than repairing old settings."));
-            rows.push_back({ Kind::Reset, "settings-reset", "Reset flight settings", "Clears every binding and setting on the Flight pages, back to a new install. Walk speed is not changed. This can't be undone." });
+            rows.push_back({ Kind::Reset, "settings-reset", "Reset flight settings", "Clears every binding and setting except Walk Speed, back to a new install. This can't be undone." });
             return rows;
         }
 

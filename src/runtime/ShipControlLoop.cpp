@@ -543,9 +543,10 @@ namespace AbsoluteControl::Runtime
                         const auto signals = ReadFlightSignals();
                         PilotObservation observation;
                         if (signals) {
+                            const bool inFreeCam = signals->cam >= 0x0D && signals->cam <= 0x10;
                             observation.seated = signals->flag != 0;
                             observation.targeting = signals->tm != 0;
-                            observation.inputActive = signals->active != 0 && GameHasFocus();
+                            observation.inputActive = signals->active != 0 && GameHasFocus() && !inFreeCam;
                         }
                         *targeting = observation.targeting;
                         // A target lock, read from the HUD's selected target. Logged on change so a
@@ -716,9 +717,7 @@ namespace AbsoluteControl::Runtime
 
                         // 6DoF decoupled flight & Parasite Bay console sync.
                         const auto& decCfg = *current.decoupled;
-                        if (decCfg.enabled) {
-                            DecoupledFlight::TickShipPoll(now);
-                        }
+                        DecoupledFlight::TickShipPoll(now, decCfg.enabled && DecoupledFlight::Installed());
                         const auto shipCtx = DecoupledFlight::CurrentShipContext();
                         if (shipCtx.hasShip) {
                             if (shipCtx.shipKey != lastShipKey) {
@@ -845,7 +844,6 @@ namespace AbsoluteControl::Runtime
                         if (decoupledAllowed) {
                             const bool focus = GameHasFocus();
                             const auto keyHeld = [&](int vk) { return focus && (::GetAsyncKeyState(vk) & 0x8000) != 0; };
-                            const float keyFwd = (keyHeld('W') ? 1.0F : 0.0F) - (keyHeld('S') ? 1.0F : 0.0F);
                             const DecoupledAxisSamples decSamples{
                                 axis(kDecoupledAxisSlot + 0),
                                 axis(kDecoupledAxisSlot + 1),
@@ -864,6 +862,8 @@ namespace AbsoluteControl::Runtime
                             };
                             const auto eval = EvaluateDecoupledInputs(decCfg, shipCtx.isArrow,
                                 decSamples, arrowSamples, inputs.throttle, *flight, frame, mouseSteeringOwned);
+                            const float keyFwd = (!eval.hasStickStrafe && signals->drift != 0) ? 0.0F :
+                                ((keyHeld('W') ? 1.0F : 0.0F) - (keyHeld('S') ? 1.0F : 0.0F));
 
                             DecoupledFlight::CommandFrame cmd;
                             cmd.mode = activeDecoupledMode;
@@ -887,7 +887,7 @@ namespace AbsoluteControl::Runtime
                             cmd.showHudMarker = decCfg.showHudMarker;
                             cmd.suppressNativePitchYaw = eval.hasStickPitchYaw;
                             cmd.suppressNativeRoll = eval.hasStickRoll;
-                            cmd.suppressNativeStrafe = true;
+                            cmd.suppressNativeStrafe = eval.hasStickStrafe;
                             cmd.tuning = decCfg.tuning;
                             cmd.tuning.useArrowBaseline = shipCtx.isArrow;
                             if (shipCtx.isArrow && decCfg.useBayTuning && shipCtx.bayLinkPresent) {

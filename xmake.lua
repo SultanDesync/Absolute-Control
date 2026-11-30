@@ -1,6 +1,6 @@
 set_xmakever("3.0.0")
 
-local product_version = "1.0.0-rc.1"
+local product_version = "1.0.0"
 
 set_project("AbsoluteControl")
 set_version(product_version)
@@ -174,6 +174,9 @@ target("AbsoluteControlPanel", function()
         prefixdir = "Interface"
     })
     add_installfiles("interface/dist/AbsoluteWalkGauge.swf", {
+        prefixdir = "Interface"
+    })
+    add_installfiles("interface/dist/AbsoluteFlightMarker.swf", {
         prefixdir = "Interface"
     })
     add_installfiles("config/AbsoluteControlPanel.ini", {

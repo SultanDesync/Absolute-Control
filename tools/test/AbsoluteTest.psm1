@@ -199,6 +199,7 @@ function Publish-TestHooksBuild {
         'SFSE\Plugins\AbsoluteControlPanel.pdb' = Join-Path $build 'AbsoluteControlPanel.pdb'
         'Interface\AbsoluteControlPanelMenu.swf' = Join-Path $RepoRoot 'interface\dist\AbsoluteControlPanelMenu.swf'
         'Interface\AbsoluteWalkGauge.swf' = Join-Path $RepoRoot 'interface\dist\AbsoluteWalkGauge.swf'
+        'Interface\AbsoluteFlightMarker.swf' = Join-Path $RepoRoot 'interface\dist\AbsoluteFlightMarker.swf'
     }
     foreach ($source in $sources.Values) {
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {

@@ -172,7 +172,7 @@ namespace AbsoluteControl::Runtime
     {
         if (file_.empty()) return false;
         std::string text = "; Absolute Control settings. This is the only settings file Absolute Control reads.\n"
-            "; Change these in the game's menu: Absolute Control, then Throttle, Flight Axes or Ship Buttons.\n"
+            "; Change these in the game's menu: open ABSOLUTE CONTROL from the pause menu or title screen.\n"
             "; If something seems broken after an update or an import, delete this file and set up again\n"
             "; from the menu. A fresh setup is more reliable than a repaired one.\n";
         std::string_view section;

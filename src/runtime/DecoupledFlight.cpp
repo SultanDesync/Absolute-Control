@@ -78,6 +78,7 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
             bool lookedUp{ false };
             RE::BGSKeyword* parasiteFighterKw{};
             RE::TESForm* arrowShipBase{};
+            RE::TESForm* niskaShipBase{};
             RE::TESGlobal* acLinkGlobal{};
             RE::TESGlobal* arrowModeGlobal{};
             RE::TESGlobal* arrowThrustGlobal{};
@@ -149,6 +150,7 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
 
             g_bayForms.parasiteFighterKw = FindFormByEditorId<RE::BGSKeyword>(RE::FormType::kKYWD, "RCSF_ParasiteFighterKW");
             g_bayForms.arrowShipBase = RE::TESForm::LookupByEditorID(RE::BSFixedString{ "RCSF_Arrow_Ship" });
+            g_bayForms.niskaShipBase = RE::TESForm::LookupByEditorID(RE::BSFixedString{ "RCSF_Niska_Ship" });
             g_bayForms.acLinkGlobal = FindFormByEditorId<RE::TESGlobal>(RE::FormType::kGLOB, "RCSF_AbsoluteControlLink");
             g_bayForms.arrowModeGlobal = FindFormByEditorId<RE::TESGlobal>(RE::FormType::kGLOB, "RCSF_ArrowFlightMode");
             g_bayForms.arrowThrustGlobal = FindFormByEditorId<RE::TESGlobal>(RE::FormType::kGLOB, "RCSF_ArrowThrustPct");
@@ -158,13 +160,10 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
             g_bayForms.arrowMaxSpeedGlobal = FindFormByEditorId<RE::TESGlobal>(RE::FormType::kGLOB, "RCSF_ArrowMaxSpeed");
             g_bayForms.boostFuelAv = FindFormByEditorId<RE::ActorValueInfo>(RE::FormType::kAVIF, "SpaceshipBoostFuel");
 
-            if (g_bayForms.acLinkGlobal) {
-                g_bayForms.acLinkGlobal->value = 1.0F;
-            }
-
-            Log::Event("decoupled_bay_link", std::format("kw={} arrow_base={} link={} mode={} thrust={} rcs={} turn={} mom={} cap={} boost_av={}",
+            Log::Event("decoupled_bay_link", std::format("kw={} arrow_base={} niska_base={} link={} mode={} thrust={} rcs={} turn={} mom={} cap={} boost_av={}",
                 g_bayForms.parasiteFighterKw ? 1 : 0,
                 g_bayForms.arrowShipBase ? 1 : 0,
+                g_bayForms.niskaShipBase ? 1 : 0,
                 g_bayForms.acLinkGlobal ? 1 : 0,
                 g_bayForms.arrowModeGlobal ? 1 : 0,
                 g_bayForms.arrowThrustGlobal ? 1 : 0,
@@ -183,19 +182,24 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
             }
             const auto base = ship->GetBaseObject();
             if (!base) return false;
-            if (g_bayForms.arrowShipBase && base.get() == g_bayForms.arrowShipBase) {
+            if ((g_bayForms.arrowShipBase && base.get() == g_bayForms.arrowShipBase) ||
+                (g_bayForms.niskaShipBase && base.get() == g_bayForms.niskaShipBase)) {
                 return true;
             }
             if (const char* edid = base->GetFormEditorID()) {
                 const std::string_view sv{ edid };
-                if (sv.starts_with("RCSF_ParasiteArrow") || sv.starts_with("RCSF_Arrow_Ship") ||
-                    sv.starts_with("RCSF_RL602") || sv.starts_with("RCSF_Niska")) {
+                if (sv.starts_with("RCSF_Parasite_Arrow") || sv.starts_with("RCSF_ParasiteArrow") ||
+                    sv.starts_with("RCSF_Arrow_Ship") || sv.starts_with("RCSF_RL602") ||
+                    sv.starts_with("RCSF_Niska") || sv.starts_with("P602_RL602") ||
+                    sv.starts_with("P606_Niska") || sv.starts_with("RL602TestShip") ||
+                    sv.starts_with("NiskaTestShip") || sv.starts_with("ArrowTestShip")) {
                     return true;
                 }
             }
             if (const char* name = ship->GetDisplayFullName()) {
                 const std::string_view sv{ name };
-                if (sv.find("Avro Arrow") != std::string_view::npos) {
+                if (sv.find("Avro Arrow") != std::string_view::npos || sv == "Niska" ||
+                    sv.find("606-Niska") != std::string_view::npos) {
                     return true;
                 }
             }
@@ -265,20 +269,9 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
             stepIn.suppressNativeRoll = cmd.suppressNativeRoll;
             stepIn.suppressNativeStrafe = cmd.suppressNativeStrafe;
 
-            // Compute exact game delta rotation matrix from the step's angular velocity.
-            // First compute angular velocity via a scratch step or reuse StepDecoupledFlight's two-pass:
-            // Wait: StepDecoupledFlight uses deltaMat to rotate basis, and deltaMat depends on out.angularVelocity.
-            // To preserve exact step agreement, compute angularVelocity first using identityMat, or compute
-            // angularVelocity right here? No — pass angularVelocity from a quick pre-eval? Better: run
-            // g_euler after computing angular target? Let's call g_euler with the updated angularVelocity!
-            // Since StepDecoupledFlight computes angularVelocity independently of deltaMat, let's compute
-            // a provisional angular step or pass a callback-free two-step? Even cleaner:
-            // Evaluate provisional angular velocity from identity, call g_euler, then run StepDecoupledFlight
-            // with the real deltaMat and a temporary copy? No, let's compute angular velocity inside a small
-            // helper OR pass g_euler? Wait: StepDecoupledFlight is pure C++ and does not hold function pointers.
-            // Calling StepDecoupledFlight on a copy of phys to get angularVelocity (trivial 20 flops), calling
-            // g_euler(delta, dt*w.z, dt*w.x, dt*w.y), and then committing StepDecoupledFlight(g_phys, ..., delta, dt)
-            // keeps StepDecoupledFlight 100% pure and guarantees exact g_euler frame agreement!
+            // Compute exact game delta rotation matrix from this step's angular velocity via a
+            // provisional probe step on a copy of phys, keeping StepDecoupledFlight pure C++ and
+            // guaranteeing exact g_euler frame agreement.
             alignas(16) std::array<float, 16> delta{
                 1.0F, 0.0F, 0.0F, 0.0F,
                 0.0F, 1.0F, 0.0F, 0.0F,
@@ -404,7 +397,7 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
         }
     }
 
-    void TickShipPoll(std::uint64_t nowNs) noexcept
+    void TickShipPoll(std::uint64_t nowNs, bool linkActive) noexcept
     {
         constexpr std::uint64_t kPollPeriodNs = 100'000'000ULL;
         const auto last = g_lastPollNs.load(std::memory_order_relaxed);
@@ -417,9 +410,15 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
             g_pollInFlight.store(false, std::memory_order_release);
             return;
         }
-        tasks->AddTask([]() {
+        tasks->AddTask([linkActive]() {
             try {
                 EnsureBayFormsLookedUp();
+                if (g_bayForms.acLinkGlobal) {
+                    const float wantLink = (linkActive && g_installed.load(std::memory_order_acquire)) ? 1.0F : 0.0F;
+                    if (std::abs(g_bayForms.acLinkGlobal->value - wantLink) > 0.1F) {
+                        g_bayForms.acLinkGlobal->value = wantLink;
+                    }
+                }
                 auto* player = RE::PlayerCharacter::GetSingleton();
                 auto* ship = player ? player->GetSpaceship(true) : nullptr;
                 void* statePtr = nullptr;

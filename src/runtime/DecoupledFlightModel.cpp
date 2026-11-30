@@ -677,6 +677,12 @@ namespace AbsoluteControl::Runtime
         out.hasStickRoll = (useArrow && config.arrowRoll.binding.status == BindingStatus::Bound) ||
             config.roll.binding.status == BindingStatus::Bound ||
             (flightConfig.rollEnabled && flightConfig.roll.status == BindingStatus::Bound);
+        out.hasStickStrafe = (useArrow && (config.arrowLateral.binding.status == BindingStatus::Bound ||
+            config.arrowVertical.binding.status == BindingStatus::Bound)) ||
+            (config.lateral.binding.status == BindingStatus::Bound ||
+                config.vertical.binding.status == BindingStatus::Bound) ||
+            (flightConfig.strafeLateral.status == BindingStatus::Bound ||
+                flightConfig.strafeVertical.status == BindingStatus::Bound);
         out.rotation = {
             resolveRotation(arrowAxes.pitch, config.arrowPitch, decoupledAxes.pitch, config.pitch, pitchFallback),
             resolveRotation(arrowAxes.roll, config.arrowRoll, decoupledAxes.roll, config.roll, rollFallback),

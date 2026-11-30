@@ -68,7 +68,7 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
 
     // Queues a lightweight game-thread poll (~100 ms cadence) to refresh the player's current
     // spaceship pointer, Arrow tags, grounded state, and Parasite Bay console globals.
-    void TickShipPoll(std::uint64_t nowNs) noexcept;
+    void TickShipPoll(std::uint64_t nowNs, bool linkActive = true) noexcept;
     [[nodiscard]] ShipContextSnapshot CurrentShipContext();
 
     // Writes RCSF_ArrowFlightMode back on the game thread when toggled in-flight on an Arrow.
