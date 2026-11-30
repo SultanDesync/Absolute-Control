@@ -50,7 +50,8 @@ namespace AbsoluteControl::Runtime
     struct ShipBindingConfig
     {
         bool enabled{ true };
-        std::vector<ConfiguredBinding> bindings; // One per catalog action, in catalog order.
+        std::vector<ConfiguredBinding> bindings;          // Primary binding per catalog action, in catalog order.
+        std::vector<ConfiguredBinding> secondaryBindings; // Optional secondary binding per catalog action.
     };
 
     // Reads Device Name@N, {GUID}@button:N and guid:{GUID}@N. Old #index@N and bare N

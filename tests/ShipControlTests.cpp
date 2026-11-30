@@ -778,13 +778,99 @@ namespace
         fs::remove_all(folder);
         return true;
     }
+
+    bool TestSecondaryShipBindings()
+    {
+        IniValues ini;
+        ini.Set("ShipButtons", "PreviousSystem", "MissingThrottle@1");
+        ini.Set("ShipButtonsSecondary", "PreviousSystem", "Test Stick@2");
+        ini.Set("ShipButtonsSecondary", "NextSystem", "Test Stick@2");
+
+        const auto loaded = LoadShipBindings(ini);
+        const auto prevIdx = ActionIndex("PreviousSystem");
+        CHECK(loaded.bindings[prevIdx].status == BindingStatus::Bound);
+        CHECK(loaded.secondaryBindings.size() == kShipActionCatalog.size());
+        CHECK(loaded.secondaryBindings[prevIdx].channel == "button/1");
+
+        IniValues roundTrip;
+        for (const auto& entry : WriteShipBindings(loaded)) {
+            roundTrip.Set(entry.section, entry.key, entry.value);
+        }
+        CHECK(roundTrip.Get("ShipButtonsSecondary", "PreviousSystem") == "Test Stick@2");
+        CHECK(!roundTrip.Get("ShipButtonsSecondary", "FireBoosters"));
+
+        // Direct dual-router checks on ShipControlCore:
+        // Action 0 has primary = button/0 (or missing device in second half), secondary = button/1.
+        FakeBus bus;
+        Recorder record;
+        ShipBindingConfig cfg;
+        cfg.bindings.push_back(ParseShipBinding("PowerPrev", "Test Stick@1"));
+        cfg.secondaryBindings.push_back(ParseShipBinding("PowerPrev", "Test Stick@2"));
+        ShipControlCore core(cfg, record.Sink(), record.Log());
+        const PilotObservation seated{ true, false, true };
+        std::uint64_t now = 2000 * kMs;
+        const auto step = [&]() {
+            now += 8 * kMs;
+            if (!bus.Publish(now)) return false;
+            core.Tick(bus.store, seated, now);
+            return true;
+        };
+
+        CHECK(step());
+        // 1. Secondary alone triggers held=1 and held=0.
+        bus.Press(1);
+        CHECK(step());
+        bus.down[1] = false;
+        CHECK(step());
+        CHECK(record.intents == (std::vector<std::string>{ "PowerPrev=1", "PowerPrev=0" }));
+        record.intents.clear();
+
+        // 2. Simultaneous hold: releasing primary keeps action held until secondary releases.
+        bus.Press(0);
+        CHECK(step());
+        bus.Press(1);
+        CHECK(step());
+        bus.down[0] = false;
+        CHECK(step());
+        CHECK(record.intents == std::vector<std::string>{ "PowerPrev=1" });
+        bus.down[1] = false;
+        CHECK(step());
+        CHECK(record.intents == (std::vector<std::string>{ "PowerPrev=1", "PowerPrev=0" }));
+        record.intents.clear();
+
+        // 3. Fast tap on secondary between samples emits press + release.
+        ++bus.presses[1];
+        CHECK(step());
+        CHECK(record.intents == (std::vector<std::string>{ "PowerPrev=1", "PowerPrev=0" }));
+        record.intents.clear();
+
+        // 4. Primary device missing while secondary is connected still works cleanly.
+        ShipBindingConfig missingPrimCfg;
+        missingPrimCfg.bindings.push_back(ParseShipBinding("PowerPrev", "Unplugged Throttle@5"));
+        missingPrimCfg.secondaryBindings.push_back(ParseShipBinding("PowerPrev", "Test Stick@2"));
+        Recorder rec2;
+        ShipControlCore coreMissing(missingPrimCfg, rec2.Sink(), rec2.Log());
+        now += 8 * kMs;
+        CHECK(bus.Publish(now));
+        coreMissing.Tick(bus.store, seated, now);
+        bus.Press(1);
+        now += 8 * kMs;
+        CHECK(bus.Publish(now));
+        coreMissing.Tick(bus.store, seated, now);
+        bus.down[1] = false;
+        now += 8 * kMs;
+        CHECK(bus.Publish(now));
+        coreMissing.Tick(bus.store, seated, now);
+        CHECK(rec2.intents == (std::vector<std::string>{ "PowerPrev=1", "PowerPrev=0" }));
+        return true;
+    }
 }
 int main()
 {
     if (!TestIni() || !TestTokens() || !TestCatalogAndLoad() || !TestPilotSignal() ||
         !TestRouter() || !TestCore() || !TestCoreConfigProblems() || !TestControlMap() ||
         !TestOutputs() || !TestHeldOutputs() || !TestBindingNumbers() || !TestImport() ||
-        !TestControlSettings()) return 1;
+        !TestControlSettings() || !TestSecondaryShipBindings()) return 1;
     std::cout << "ship control tests passed\n";
     return 0;
 }

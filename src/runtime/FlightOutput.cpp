@@ -54,12 +54,25 @@ namespace AbsoluteControl::Runtime::FlightOutput
         // lets a ship roll and strafe at once.
         using ThrusterOutput = void (*)(void* handler, const float* input, float* output);
         constexpr std::size_t kOutputStrafe = 0;
+        constexpr std::size_t kOutputForwardGate = 1;
+        constexpr std::size_t kOutputVertical = 2;
+        constexpr std::size_t kOutputPitch = 4;
         constexpr std::size_t kOutputRoll = 5;
+        constexpr std::size_t kOutputYaw = 6;
         ThrusterOutput g_thrusterOriginal{};
         std::atomic<std::uintptr_t> g_activeHandler{};
         std::atomic<bool> g_splitActive{};
         std::atomic<std::uint32_t> g_splitStrafeBits{};
         std::atomic<std::uint32_t> g_splitRollBits{};
+        std::atomic<bool> g_decoupledVfxActive{};
+        std::atomic<std::uint32_t> g_decVfxLatBits{};
+        std::atomic<std::uint32_t> g_decVfxFwdGateBits{};
+        std::atomic<std::uint32_t> g_decVfxVertBits{};
+        std::atomic<std::uint32_t> g_decVfxPitchBits{};
+        std::atomic<std::uint32_t> g_decVfxRollBits{};
+        std::atomic<std::uint32_t> g_decVfxYawBits{};
+        std::atomic<bool> g_decVfxOwnPitchYaw{};
+        std::atomic<bool> g_decVfxOwnRoll{};
         std::uintptr_t g_flightHandlerVtable{};
 
         bool g_reverseOwnsVertical{};
@@ -483,8 +496,21 @@ namespace AbsoluteControl::Runtime::FlightOutput
         void HookedThrusterOutput(void* handler, const float* input, float* output)
         {
             g_thrusterOriginal(handler, input, output);
-            if (!g_splitActive.load(std::memory_order_acquire) ||
-                reinterpret_cast<std::uintptr_t>(handler) != g_activeHandler.load(std::memory_order_acquire)) return;
+            if (reinterpret_cast<std::uintptr_t>(handler) != g_activeHandler.load(std::memory_order_acquire)) return;
+            if (g_decoupledVfxActive.load(std::memory_order_acquire)) {
+                output[kOutputStrafe] = std::bit_cast<float>(g_decVfxLatBits.load(std::memory_order_relaxed));
+                output[kOutputForwardGate] = std::bit_cast<float>(g_decVfxFwdGateBits.load(std::memory_order_relaxed));
+                output[kOutputVertical] = std::bit_cast<float>(g_decVfxVertBits.load(std::memory_order_relaxed));
+                if (g_decVfxOwnPitchYaw.load(std::memory_order_relaxed)) {
+                    output[kOutputPitch] = std::bit_cast<float>(g_decVfxPitchBits.load(std::memory_order_relaxed));
+                    output[kOutputYaw] = std::bit_cast<float>(g_decVfxYawBits.load(std::memory_order_relaxed));
+                }
+                if (g_decVfxOwnRoll.load(std::memory_order_relaxed)) {
+                    output[kOutputRoll] = std::bit_cast<float>(g_decVfxRollBits.load(std::memory_order_relaxed));
+                }
+                return;
+            }
+            if (!g_splitActive.load(std::memory_order_acquire)) return;
             output[kOutputStrafe] = std::bit_cast<float>(g_splitStrafeBits.load(std::memory_order_relaxed));
             output[kOutputRoll] = std::bit_cast<float>(g_splitRollBits.load(std::memory_order_relaxed));
         }
@@ -555,6 +581,7 @@ namespace AbsoluteControl::Runtime::FlightOutput
             return;
         }
         g_applied = true;
+        g_decoupledVfxActive.store(false, std::memory_order_release);
         // The steering object is only trusted from the game's own steering code, and only
         // while it belongs to the flight handler in use. Until that code has run, nothing
         // is written through it.
@@ -654,11 +681,68 @@ namespace AbsoluteControl::Runtime::FlightOutput
         }
     }
 
+    void ApplyDecoupledVisuals(const FlightConfig& config, const FlightFrame& frame,
+        const DecoupledVisuals& visuals, const Target& target, bool mouseSteeringOwned,
+        bool targetHeld, std::uint64_t now)
+    {
+        float current{};
+        if (!target.cluster || !ReadFloat(target.cluster + kThrottleTarget, current) || !std::isfinite(current)) {
+            Suspend();
+            return;
+        }
+        g_applied = true;
+
+        const std::uintptr_t captured = g_capturedSource;
+        std::uintptr_t source = captured && g_capturedCluster == target.cluster ? captured : 0;
+        if ((g_sharedGate || !source) && target.manager) source = target.manager + kSourceFromManager;
+        g_lastSource = source;
+
+        g_lateralActive = 0;
+        g_verticalActive = 0;
+        g_yawActive = 0;
+        g_pitchActive = 0;
+        g_splitActive.store(false, std::memory_order_release);
+        if (g_reverseOwnsVertical) SetReverse(false, source);
+
+        const bool ownAim = source && !mouseSteeringOwned && !targetHeld;
+        if (ownAim && visuals.ownPitchYaw && config.reticle == ReticleMode::FlightStick) {
+            SteerAim(source, visuals.yaw * config.aimSensitivity, visuals.pitch * config.aimSensitivity, now);
+        } else if (ownAim && config.reticle == ReticleMode::OwnAxes) {
+            SteerAim(source, frame.aimYaw, frame.aimPitch, now);
+        } else if (ownAim && config.reticle == ReticleMode::Centred) {
+            SteerAim(source, 0.0F, 0.0F, now);
+        } else {
+            g_lastAimTime = now;
+        }
+
+        const float clampedFwd = std::clamp(visuals.fwdThrottle, -1.0F, 1.0F);
+        const float throttleOut = visuals.boostActive ? 2.0F : clampedFwd;
+        g_holdStores = true;
+        g_holdEffectiveStores = true;
+        WriteThrottle(target.cluster, throttleOut, true);
+
+        if (g_thrusterOriginal) {
+            const auto handler = SelectedHandler(target.cluster);
+            g_activeHandler.store(handler, std::memory_order_release);
+            g_decVfxLatBits.store(std::bit_cast<std::uint32_t>(std::clamp(visuals.lateral, -1.0F, 1.0F)), std::memory_order_relaxed);
+            g_decVfxFwdGateBits.store(std::bit_cast<std::uint32_t>(
+                (visuals.boostActive || std::abs(clampedFwd) > 0.02F) ? 1.0F : 0.0F), std::memory_order_relaxed);
+            g_decVfxVertBits.store(std::bit_cast<std::uint32_t>(std::clamp(visuals.vertical, -1.0F, 1.0F)), std::memory_order_relaxed);
+            g_decVfxPitchBits.store(std::bit_cast<std::uint32_t>(std::clamp(visuals.pitch, -1.0F, 1.0F)), std::memory_order_relaxed);
+            g_decVfxRollBits.store(std::bit_cast<std::uint32_t>(std::clamp(-visuals.roll, -1.0F, 1.0F)), std::memory_order_relaxed);
+            g_decVfxYawBits.store(std::bit_cast<std::uint32_t>(std::clamp(visuals.yaw, -1.0F, 1.0F)), std::memory_order_relaxed);
+            g_decVfxOwnPitchYaw.store(visuals.ownPitchYaw, std::memory_order_relaxed);
+            g_decVfxOwnRoll.store(visuals.ownRoll, std::memory_order_relaxed);
+            g_decoupledVfxActive.store(handler != 0, std::memory_order_release);
+        }
+    }
+
     void Suspend()
     {
         if (!g_applied) return;
         g_applied = false;
         g_splitActive.store(false, std::memory_order_release);
+        g_decoupledVfxActive.store(false, std::memory_order_release);
         g_lateralActive = 0;
         g_yawActive = 0;
         g_pitchActive = 0;

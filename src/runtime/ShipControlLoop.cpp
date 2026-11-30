@@ -8,6 +8,8 @@
 #include "runtime/ControlMapReader.h"
 #include "runtime/ControlSettings.h"
 #include "runtime/CooperativeService.h"
+#include "runtime/DecoupledFlight.h"
+#include "runtime/DecoupledFlightModel.h"
 #include "runtime/FlightAxes.h"
 #include "runtime/FlightOutput.h"
 #include "runtime/FlightTelemetry.h"
@@ -18,6 +20,7 @@
 #include "runtime/ShipControlCore.h"
 #include "runtime/ShipOutputs.h"
 #include "runtime/WalkSpeedRuntime.h"
+#include "ui/FlightMarkerMenu.h"
 
 #include <ShlObj.h>
 
@@ -132,15 +135,25 @@ namespace AbsoluteControl::Runtime
                 down(VK_SHIFT) == chord->shift;
         }
 
-        // Look axes take slots 10 to 15 (two per axis); Free Camera axes take slots 16 to 22.
-        // Buttons 0..1 are Look, 2..4 are Free Camera.
+        // Look axes take slots 10 to 15 (two per axis); Free Camera axes take slots 16 to 22;
+        // Decoupled 6DoF axes take slots 23 to 28; bespoke Arrow axes take slots 29 to 34.
+        // Buttons 0..1 are Look, 2..4 are Free Camera, 5..9 are Decoupled 6DoF, 10..11 are Arrow.
         constexpr std::size_t kLookSlot = 10;
         constexpr std::size_t kFreeCamAxisSlot = 16;
+        constexpr std::size_t kDecoupledAxisSlot = 23;
+        constexpr std::size_t kArrowAxisSlot = 29;
         constexpr std::size_t kRecentreButton = 0;
         constexpr std::size_t kToggleButton = 1;
         constexpr std::size_t kFreeCamToggleButton = 2;
         constexpr std::size_t kFreeCamLockButton = 3;
         constexpr std::size_t kFreeCamResetRollButton = 4;
+        constexpr std::size_t kDecoupledToggleButton = 5;
+        constexpr std::size_t kDecoupledFreeRotButton = 6;
+        constexpr std::size_t kDecoupledBrakeButton = 7;
+        constexpr std::size_t kDecoupledBoostButton = 8;
+        constexpr std::size_t kDecoupledCoupledButton = 9;
+        constexpr std::size_t kArrowBoostButton = 10;
+        constexpr std::size_t kArrowBrakeButton = 11;
 
         void SendOutput(const ShipActionOutputSpec& output, bool down)
         {
@@ -263,6 +276,7 @@ namespace AbsoluteControl::Runtime
             auto held = std::make_shared<HeldOutputs>(&SendOutput);
             auto outputs = std::make_shared<std::vector<ResolvedShipOutput>>();
             auto boostButton = std::make_shared<bool>(false);
+            auto decoupledLive = std::make_shared<bool>(false);
             auto targeting = std::make_shared<bool>(false);
             auto targetCycle = std::make_shared<TargetCycle>(TargetCycle::PowerButtons);
             // AbsoluteZero steers pitch and yaw through the same aim point.
@@ -280,18 +294,20 @@ namespace AbsoluteControl::Runtime
                 std::optional<KeyChord> recentreKey, toggleKey;
                 std::shared_ptr<const FreeCameraConfig> freeCam;
                 std::optional<KeyChord> freeCamToggleKey;
+                std::shared_ptr<const DecoupledFlightConfig> decoupled;
+                std::optional<KeyChord> decoupledToggleKey, decoupledFreeRotKey, decoupledBrakeKey, decoupledBoostKey, decoupledCoupledKey;
             };
             // Everything that comes from the settings and the game's key bindings. Run again
             // whenever either changes, so the menu and the game's own rebind screen both take
             // effect without a restart.
-            const auto load = [held, outputs, boostButton, targeting, targetCycle, mouseSteeringOwned, headTrackingPlugin]() {
+            const auto load = [held, outputs, boostButton, decoupledLive, targeting, targetCycle, mouseSteeringOwned, headTrackingPlugin]() {
                 const auto ini = ControlSettings::Instance().Merged();
                 *outputs = LoadOutputs(ini);
                 *targetCycle = LoadTargetCycle(ini);
                 Log::Event("target_cycle", std::format("mode={}", static_cast<int>(*targetCycle)));
                 Loaded loaded;
                 loaded.core = std::make_shared<ShipControlCore>(LoadShipBindings(ini),
-                    [held, outputs, boostButton, targeting, targetCycle](std::string_view actionId, bool down) {
+                    [held, outputs, boostButton, decoupledLive, targeting, targetCycle](std::string_view actionId, bool down) {
                         Log::Event("ship_action_intent", std::format("action={} held={}", actionId, down ? 1 : 0));
                         const bool previousTarget = actionId == "PreviousTargetSystem";
                         // The target's own buttons: only when chosen, and only in Targeting Mode.
@@ -305,7 +321,10 @@ namespace AbsoluteControl::Runtime
                                 held->Set((*outputs)[target].output, static_cast<std::uint32_t>(2000 + target), down);
                             }
                         }
-                        if (actionId == "FireBoosters") *boostButton = down;
+                        if (actionId == "FireBoosters") {
+                            *boostButton = down;
+                            if (*decoupledLive) return;
+                        }
                         // Bindings, outputs and the catalog share one order.
                         for (std::size_t index = 0; index < outputs->size(); ++index) {
                             if (kShipActionCatalog[index].actionId != actionId) continue;
@@ -325,9 +344,11 @@ namespace AbsoluteControl::Runtime
                     anyAxis = anyAxis || axes[index]->status != BindingStatus::Unbound;
                 }
                 for (const auto& name : flight->ignored) Log::Event("flight_setting_ignored", std::format("setting={}", name));
-                // The game's code is only patched for someone who has a flight axis bound.
+                // The game's code is patched when either native flight axes or 6DoF decoupled flight is enabled.
                 loaded.flightOutput = flight->enabled && anyAxis;
-                const auto installed = loaded.flightOutput ? FlightOutput::Install() : FlightOutput::InstallResult{};
+                const auto decoupled = std::make_shared<const DecoupledFlightConfig>(LoadDecoupledFlightConfig(ini));
+                const auto installed = (loaded.flightOutput || decoupled->enabled) ?
+                    FlightOutput::Install() : FlightOutput::InstallResult{};
                 Log::Event("flight_config", std::format("enabled={} axes={} output={} gates={} shared={} store_hooks={} split={} aim={} zero={} ignored={}",
                     flight->enabled ? 1 : 0, anyAxis ? 1 : 0, loaded.flightOutput ? 1 : 0, installed.steeringGates ? 1 : 0,
                     installed.sharedGate ? 1 : 0, installed.storeHooks, installed.splitHook ? 1 : 0,
@@ -378,6 +399,40 @@ namespace AbsoluteControl::Runtime
                     freeCam->moveSpeed, freeCam->turnSpeed, freeCam->smoothing * 100.0F,
                     freeCam->curve * 100.0F, freeCam->rollEnabled ? 1 : 0));
                 loaded.freeCam = freeCam;
+
+                loaded.core->SetAxisBinding(kDecoupledAxisSlot + 0, decoupled->forward.binding);
+                loaded.core->SetAxisBinding(kDecoupledAxisSlot + 1, decoupled->lateral.binding);
+                loaded.core->SetAxisBinding(kDecoupledAxisSlot + 2, decoupled->vertical.binding);
+                loaded.core->SetAxisBinding(kDecoupledAxisSlot + 3, decoupled->pitch.binding);
+                loaded.core->SetAxisBinding(kDecoupledAxisSlot + 4, decoupled->yaw.binding);
+                loaded.core->SetAxisBinding(kDecoupledAxisSlot + 5, decoupled->roll.binding);
+                loaded.core->SetAxisBinding(kArrowAxisSlot + 0, decoupled->arrowForward.binding);
+                loaded.core->SetAxisBinding(kArrowAxisSlot + 1, decoupled->arrowLateral.binding);
+                loaded.core->SetAxisBinding(kArrowAxisSlot + 2, decoupled->arrowVertical.binding);
+                loaded.core->SetAxisBinding(kArrowAxisSlot + 3, decoupled->arrowPitch.binding);
+                loaded.core->SetAxisBinding(kArrowAxisSlot + 4, decoupled->arrowYaw.binding);
+                loaded.core->SetAxisBinding(kArrowAxisSlot + 5, decoupled->arrowRoll.binding);
+                loaded.core->SetButtonBinding(kDecoupledToggleButton, decoupled->toggleButton);
+                loaded.core->SetButtonBinding(kDecoupledFreeRotButton, decoupled->freeRotationButton);
+                loaded.core->SetButtonBinding(kDecoupledBrakeButton, decoupled->brakeButton);
+                loaded.core->SetButtonBinding(kDecoupledBoostButton, decoupled->boostButton);
+                loaded.core->SetButtonBinding(kDecoupledCoupledButton, decoupled->coupledToggleButton);
+                loaded.core->SetButtonBinding(kArrowBoostButton, decoupled->arrowBoostButton);
+                loaded.core->SetButtonBinding(kArrowBrakeButton, decoupled->arrowBrakeButton);
+                loaded.decoupledToggleKey = ParseKeyChord(decoupled->toggleKey);
+                loaded.decoupledFreeRotKey = ParseKeyChord(decoupled->freeRotationKey);
+                loaded.decoupledBrakeKey = ParseKeyChord(decoupled->brakeKey);
+                loaded.decoupledBoostKey = ParseKeyChord(decoupled->boostKey);
+                loaded.decoupledCoupledKey = ParseKeyChord(decoupled->coupledToggleKey);
+                if (decoupled->enabled) {
+                    static_cast<void>(DecoupledFlight::Install());
+                }
+                Log::Event("decoupled_config", std::format("enabled={} scope={} activation={} input={} g_fx={}",
+                    decoupled->enabled ? 1 : 0, DecoupledScopeName(decoupled->scope),
+                    DecoupledActivationName(decoupled->activation),
+                    LongitudinalInputModeName(decoupled->inputMode),
+                    decoupled->tuning.gEffectsEnabled ? 1 : 0));
+                loaded.decoupled = decoupled;
                 return loaded;
             };
 
@@ -387,7 +442,7 @@ namespace AbsoluteControl::Runtime
             const auto firstGeneration = settings.Generation();
 
             const bool started = service->Start(
-                [load, first, firstStamp, firstGeneration, rebindPath, held, outputs, boostButton, targeting, targetCycle, mouseSteeringOwned](
+                [load, first, firstStamp, firstGeneration, rebindPath, held, outputs, boostButton, decoupledLive, targeting, targetCycle, mouseSteeringOwned](
                     std::stop_token stop, const std::shared_ptr<CallbackGate>&) {
                     constexpr std::uint32_t kStrafeOwner = 1000;
                     constexpr std::uint32_t kBoostZoneOwner = 1001;
@@ -430,6 +485,17 @@ namespace AbsoluteControl::Runtime
                     bool freeCamDriving = false;
                     FreeCameraMixer freeCamMixer;
                     std::uint64_t lastFreeCamTick{};
+                    std::string lastShipKey;
+                    int lastBayMode{ -1 };
+                    DecoupledFlightMode activeDecoupledMode{ DecoupledFlightMode::Off };
+                    DecoupledFlightMode preferredDecoupledMode{ first->decoupled->defaultMode };
+                    bool coupledAssistActive = first->decoupled->coupledAssist;
+                    bool brakeLatched = false;
+                    bool decToggleWasDown = false;
+                    bool decFreeRotWasDown = false;
+                    bool decBrakeWasDown = false;
+                    bool decCoupledWasDown = false;
+                    bool wasDecoupledAllowed = false;
                     while (!stop.stop_requested()) {
                         const auto now = BackendRuntime::Now();
                         // The game saves a rebind to its file; the menu bumps the generation.
@@ -447,14 +513,21 @@ namespace AbsoluteControl::Runtime
                             held->ReleaseAll();
                             targetPulse.reset();
                             FlightOutput::Suspend();
+                            DecoupledFlight::Suspend();
                             CameraLook::Clear();
                             FreeCamera::Clear();
                             freeCamMixer.Reset();
                             freeCamDriving = false;
                             lookTurning = false;
                             *boostButton = false;
+                            *decoupledLive = false;
+                            wasDecoupledAllowed = false;
                             flightLive = false;
                             current = load();
+                            coupledAssistActive = current.decoupled->coupledAssist;
+                            preferredDecoupledMode = current.decoupled->defaultMode;
+                            lastShipKey.clear();
+                            lastBayMode = -1;
                             strafeKey = outputFor("SwitchFlightModes");
                             boostKey = outputFor("FireBoosters");
                             axisToken.reset();
@@ -641,38 +714,234 @@ namespace AbsoluteControl::Runtime
                             }
                         }
 
+                        // 6DoF decoupled flight & Parasite Bay console sync.
+                        const auto& decCfg = *current.decoupled;
+                        if (decCfg.enabled) {
+                            DecoupledFlight::TickShipPoll(now);
+                        }
+                        const auto shipCtx = DecoupledFlight::CurrentShipContext();
+                        if (shipCtx.hasShip) {
+                            if (shipCtx.shipKey != lastShipKey) {
+                                lastShipKey = shipCtx.shipKey;
+                                lastBayMode = shipCtx.bayMode;
+                                activeDecoupledMode = DetermineInitialShipMode(decCfg, shipCtx.isArrow,
+                                    shipCtx.shipKey, shipCtx.bayLinkPresent, shipCtx.bayMode);
+                                if (activeDecoupledMode != DecoupledFlightMode::Off) {
+                                    preferredDecoupledMode = activeDecoupledMode;
+                                }
+                                brakeLatched = false;
+                            } else if (shipCtx.isArrow && decCfg.useBayTuning && shipCtx.bayLinkPresent &&
+                                shipCtx.bayMode != lastBayMode) {
+                                lastBayMode = shipCtx.bayMode;
+                                if (decCfg.activation == DecoupledActivation::AutoEngage) {
+                                    activeDecoupledMode = DetermineInitialShipMode(decCfg, true,
+                                        shipCtx.shipKey, true, shipCtx.bayMode);
+                                    if (activeDecoupledMode != DecoupledFlightMode::Off) {
+                                        preferredDecoupledMode = activeDecoupledMode;
+                                    }
+                                }
+                            }
+                        } else {
+                            lastShipKey.clear();
+                            activeDecoupledMode = DecoupledFlightMode::Off;
+                            brakeLatched = false;
+                        }
+
+                        const bool arrowBrakeDown = shipCtx.isArrow && core->ButtonDown(kArrowBrakeButton);
+                        const bool arrowBoostDown = shipCtx.isArrow && core->ButtonDown(kArrowBoostButton);
+                        {
+                            const bool focus = GameHasFocus();
+                            const bool gateReady = core->GateOpen();
+                            const bool decToggleDown = core->ButtonDown(kDecoupledToggleButton) ||
+                                (focus && ChordDown(current.decoupledToggleKey));
+                            const bool decFreeRotDown = core->ButtonDown(kDecoupledFreeRotButton) ||
+                                (focus && ChordDown(current.decoupledFreeRotKey));
+                            const bool decBrakeDown = core->ButtonDown(kDecoupledBrakeButton) ||
+                                arrowBrakeDown || (focus && ChordDown(current.decoupledBrakeKey));
+                            const bool decCoupledDown = core->ButtonDown(kDecoupledCoupledButton) ||
+                                (focus && ChordDown(current.decoupledCoupledKey));
+
+                            if (decToggleDown && !decToggleWasDown && gateReady && decCfg.enabled &&
+                                DecoupledFlight::Installed()) {
+                                if (activeDecoupledMode == DecoupledFlightMode::Off) {
+                                    activeDecoupledMode = preferredDecoupledMode == DecoupledFlightMode::Off ?
+                                        DecoupledFlightMode::Decoupled : preferredDecoupledMode;
+                                } else {
+                                    activeDecoupledMode = DecoupledFlightMode::Off;
+                                }
+                                if (shipCtx.isArrow && decCfg.useBayTuning && shipCtx.bayLinkPresent) {
+                                    lastBayMode = static_cast<int>(activeDecoupledMode);
+                                    DecoupledFlight::SyncBayFlightMode(activeDecoupledMode);
+                                }
+                                Log::Event("decoupled_toggle", std::format("mode={} ship={}",
+                                    static_cast<int>(activeDecoupledMode), shipCtx.shipKey));
+                            }
+                            if (decFreeRotDown && !decFreeRotWasDown && gateReady &&
+                                activeDecoupledMode != DecoupledFlightMode::Off) {
+                                activeDecoupledMode = activeDecoupledMode == DecoupledFlightMode::FullNewtonian ?
+                                    DecoupledFlightMode::Decoupled : DecoupledFlightMode::FullNewtonian;
+                                preferredDecoupledMode = activeDecoupledMode;
+                                if (shipCtx.isArrow && decCfg.useBayTuning && shipCtx.bayLinkPresent) {
+                                    lastBayMode = static_cast<int>(activeDecoupledMode);
+                                    DecoupledFlight::SyncBayFlightMode(activeDecoupledMode);
+                                }
+                                Log::Event("decoupled_rotation_toggle", std::format("mode={}", static_cast<int>(activeDecoupledMode)));
+                            }
+                            if (decCoupledDown && !decCoupledWasDown && gateReady &&
+                                activeDecoupledMode != DecoupledFlightMode::Off) {
+                                coupledAssistActive = !coupledAssistActive;
+                                Log::Event("decoupled_coupled_toggle", std::format("coupled={}", coupledAssistActive ? 1 : 0));
+                            }
+                            if (decCfg.brakeMode == BrakeMode::Latched && decBrakeDown && !decBrakeWasDown && gateReady) {
+                                brakeLatched = !brakeLatched;
+                                Log::Event("decoupled_brake_latch", std::format("latched={}", brakeLatched ? 1 : 0));
+                            }
+
+                            decToggleWasDown = decToggleDown;
+                            decFreeRotWasDown = decFreeRotDown;
+                            decBrakeWasDown = decBrakeDown;
+                            decCoupledWasDown = decCoupledDown;
+                        }
+
+                        const bool decoupledAllowed = decCfg.enabled && DecoupledFlight::Installed() &&
+                            activeDecoupledMode != DecoupledFlightMode::Off &&
+                            core->GateOpen() && signals && signals->clusterAddress && signals->engine == 1 &&
+                            signals->tm == 0 && signals->cam != 0xA && !freeCamActive &&
+                            !shipCtx.grounded && !DecoupledFlight::InCruiseOrFarTravel();
+
                         // Camera state 0xA is the take-off, docking and undocking cutscene.
-                        // Suppress ship flight outputs while HOTAS Free Camera is driving tfc.
-                        const bool allowed = current.flightOutput && core->GateOpen() && signals &&
+                        // Suppress stock flight outputs while Free Camera or 6DoF Decoupled owns flight.
+                        const bool allowed = !decoupledAllowed && current.flightOutput && core->GateOpen() && signals &&
                             signals->clusterAddress && signals->cam != 0xA && !freeCamActive;
-                        telemetry.piloting.store(allowed, std::memory_order_relaxed);
+                        telemetry.piloting.store(allowed || decoupledAllowed, std::memory_order_relaxed);
+                        *decoupledLive = decoupledAllowed;
+
+                        if (decoupledAllowed != wasDecoupledAllowed) {
+                            wasDecoupledAllowed = decoupledAllowed;
+                            if (decoupledAllowed) {
+                                // Release any stock boost key before our custom overheat boost takes over.
+                                const auto boostIdx = ActionIndex("FireBoosters");
+                                if (boostIdx < outputs->size()) {
+                                    held->Set((*outputs)[boostIdx].output, static_cast<std::uint32_t>(boostIdx), false);
+                                }
+                                held->Set(boostKey, kBoostZoneOwner, false);
+                                held->Set(strafeKey, kStrafeOwner, false);
+                                FlightOutput::Suspend();
+                                if (decCfg.showHudMarker) {
+                                    AbsoluteControlPanelResearch::Ui::FlightMarkerMenu::EnsureOpen();
+                                }
+                            } else {
+                                DecoupledFlight::Suspend();
+                            }
+                            Log::Event("decoupled_gate", std::format("active={} mode={}",
+                                decoupledAllowed ? 1 : 0, static_cast<int>(activeDecoupledMode)));
+                        }
+
                         if (current.flightOutput && allowed != flightLive) {
                             flightLive = allowed;
                             Log::Event("flight_gate", std::format("open={}", allowed ? 1 : 0));
                         }
-                        // Once a second while piloting with a lever bound: where the lever is,
-                        // what was asked for, and what the game holds, read before this tick's
-                        // write. It answers throttle questions from the log instead of from feel.
-                        if (allowed && frame.throttleBound && now >= nextThrottleLog) {
-                            nextThrottleLog = now + 1'000'000'000;
-                            Log::Event("flight_throttle", std::format("lever={:.2f} asked={:.2f} game_target={:.2f} game_effective={:.2f} speed={:.1f} reverse={} boost={}",
-                                inputs.throttle.value_or(0.0F), frame.throttle, signals->manual, signals->effective, signals->speed,
-                                frame.reverse ? 1 : 0, frame.boost ? 1 : 0));
-                        }
-                        if (allowed) {
-                            FlightOutput::Apply(*flight, frame, { signals->managerAddress, signals->clusterAddress },
-                                frame.boost || *boostButton, mouseSteeringOwned, targetLocked || observation.targeting, now);
-                            // Strafing needs the game's flight mode key held, and the lever's boost
-                            // zone presses the booster key.
-                            held->Set(strafeKey, kStrafeOwner, frame.strafeModifier);
-                            held->Set(boostKey, kBoostZoneOwner, frame.boost);
-                        } else if (current.flightOutput) {
-                            FlightOutput::Suspend();
-                            held->Set(strafeKey, kStrafeOwner, false);
-                            held->Set(boostKey, kBoostZoneOwner, false);
+
+                        if (decoupledAllowed) {
+                            const bool focus = GameHasFocus();
+                            const auto keyHeld = [&](int vk) { return focus && (::GetAsyncKeyState(vk) & 0x8000) != 0; };
+                            const float keyFwd = (keyHeld('W') ? 1.0F : 0.0F) - (keyHeld('S') ? 1.0F : 0.0F);
+                            const DecoupledAxisSamples decSamples{
+                                axis(kDecoupledAxisSlot + 0),
+                                axis(kDecoupledAxisSlot + 1),
+                                axis(kDecoupledAxisSlot + 2),
+                                axis(kDecoupledAxisSlot + 3),
+                                axis(kDecoupledAxisSlot + 4),
+                                axis(kDecoupledAxisSlot + 5),
+                            };
+                            const DecoupledAxisSamples arrowSamples{
+                                axis(kArrowAxisSlot + 0),
+                                axis(kArrowAxisSlot + 1),
+                                axis(kArrowAxisSlot + 2),
+                                axis(kArrowAxisSlot + 3),
+                                axis(kArrowAxisSlot + 4),
+                                axis(kArrowAxisSlot + 5),
+                            };
+                            const auto eval = EvaluateDecoupledInputs(decCfg, shipCtx.isArrow,
+                                decSamples, arrowSamples, inputs.throttle, *flight, frame, mouseSteeringOwned);
+
+                            DecoupledFlight::CommandFrame cmd;
+                            cmd.mode = activeDecoupledMode;
+                            cmd.thrust = eval.thrust;
+                            cmd.thrust.y = std::clamp(cmd.thrust.y + keyFwd, -1.0F, 1.0F);
+                            cmd.rotation = eval.rotation;
+                            const bool shiftBoost = !current.decoupledBoostKey && keyHeld(VK_LSHIFT);
+                            const bool decBoostDown = core->ButtonDown(kDecoupledBoostButton) ||
+                                arrowBoostDown || (focus && ChordDown(current.decoupledBoostKey)) || shiftBoost;
+                            cmd.boostRequested = (eval.allowThrottleBoostZone && frame.boost) || *boostButton || decBoostDown;
+                            if (decCfg.brakeMode == BrakeMode::Latched) {
+                                cmd.parkingBrake = brakeLatched;
+                                cmd.brakeYielding = false;
+                            } else {
+                                const bool decBrakeDown = core->ButtonDown(kDecoupledBrakeButton) ||
+                                    arrowBrakeDown || (focus && ChordDown(current.decoupledBrakeKey));
+                                cmd.parkingBrake = decBrakeDown;
+                                cmd.brakeYielding = true;
+                            }
+                            cmd.coupledAssist = coupledAssistActive;
+                            cmd.showHudMarker = decCfg.showHudMarker;
+                            cmd.suppressNativePitchYaw = eval.hasStickPitchYaw;
+                            cmd.suppressNativeRoll = eval.hasStickRoll;
+                            cmd.suppressNativeStrafe = true;
+                            cmd.tuning = decCfg.tuning;
+                            cmd.tuning.useArrowBaseline = shipCtx.isArrow;
+                            if (shipCtx.isArrow && decCfg.useBayTuning && shipCtx.bayLinkPresent) {
+                                cmd.tuning.accelerationScale *= std::clamp(shipCtx.bayThrustPct / 100.0F, 0.25F, 3.0F);
+                                cmd.tuning.rcsScale *= std::clamp(shipCtx.bayRcsPct / 100.0F, 0.25F, 3.0F);
+                                cmd.tuning.turnRateScale *= std::clamp(shipCtx.bayTurnPct / 100.0F, 0.25F, 2.5F);
+                                cmd.tuning.momentum = std::clamp(shipCtx.bayMomentumPct / 100.0F, 0.0F, 1.0F);
+                                if (shipCtx.bayMaxSpeed > 0.0F) {
+                                    cmd.tuning.maxSpeed = shipCtx.bayMaxSpeed;
+                                }
+                            }
+                            DecoupledFlight::PublishFrame(cmd);
+
+                            const auto vfx = DecoupledFlight::CurrentThrusterVisuals();
+                            const FlightOutput::DecoupledVisuals visuals{
+                                vfx.fwdThrottle,
+                                vfx.lateral,
+                                vfx.vertical,
+                                eval.rotation.x,
+                                eval.rotation.y,
+                                eval.rotation.z,
+                                eval.hasStickPitchYaw,
+                                eval.hasStickRoll,
+                                vfx.boostActive,
+                            };
+                            FlightOutput::ApplyDecoupledVisuals(*flight, frame, visuals,
+                                { signals->managerAddress, signals->clusterAddress },
+                                mouseSteeringOwned, targetLocked || observation.targeting, now);
+                        } else {
+                            // Once a second while piloting with a lever bound: where the lever is,
+                            // what was asked for, and what the game holds, read before this tick's
+                            // write. It answers throttle questions from the log instead of from feel.
+                            if (allowed && frame.throttleBound && now >= nextThrottleLog) {
+                                nextThrottleLog = now + 1'000'000'000;
+                                Log::Event("flight_throttle", std::format("lever={:.2f} asked={:.2f} game_target={:.2f} game_effective={:.2f} speed={:.1f} reverse={} boost={}",
+                                    inputs.throttle.value_or(0.0F), frame.throttle, signals->manual, signals->effective, signals->speed,
+                                    frame.reverse ? 1 : 0, frame.boost ? 1 : 0));
+                            }
+                            if (allowed) {
+                                FlightOutput::Apply(*flight, frame, { signals->managerAddress, signals->clusterAddress },
+                                    frame.boost || *boostButton, mouseSteeringOwned, targetLocked || observation.targeting, now);
+                                // Strafing needs the game's flight mode key held, and the lever's boost
+                                // zone presses the booster key.
+                                held->Set(strafeKey, kStrafeOwner, frame.strafeModifier);
+                                held->Set(boostKey, kBoostZoneOwner, frame.boost);
+                            } else if (current.flightOutput || decCfg.enabled) {
+                                FlightOutput::Suspend();
+                                held->Set(strafeKey, kStrafeOwner, false);
+                                held->Set(boostKey, kBoostZoneOwner, false);
+                            }
                         }
                         if (!InterruptibleWait(stop, kTickInterval)) break;
                     }
+                    DecoupledFlight::Suspend();
                     FlightOutput::Suspend();
                     CameraLook::Clear();
                     FreeCamera::Clear();

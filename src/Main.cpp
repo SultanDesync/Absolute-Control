@@ -3,6 +3,7 @@
 #include "runtime/ControlSettings.h"
 #include "runtime/ShipControlLoop.h"
 #include "runtime/WalkSpeedRuntime.h"
+#include "ui/FlightMarkerMenu.h"
 #include "ui/FlightPages.h"
 #include "ui/WalkGaugeMenu.h"
 #include "ui/WalkSpeedPage.h"
@@ -89,6 +90,7 @@ namespace
                 AbsoluteControl::Runtime::WalkSpeedRuntime::Install();
                 AbsoluteControlPanelResearch::Ui::WalkSpeedPage::Register();
                 AbsoluteControlPanelResearch::Ui::WalkGaugeMenu::Register();
+                AbsoluteControlPanelResearch::Ui::FlightMarkerMenu::Register();
 #if defined(ACP_ENABLE_RESEARCH_TOOLS)
                 if (testInput) AbsoluteControlPanelResearch::TestMenuPage::Register();
 #endif
@@ -102,7 +104,7 @@ namespace
 
 SFSE_PLUGIN_LOAD(const SFSE::LoadInterface* a_sfse)
 {
-    SFSE::Init(a_sfse, { .trampoline = true, .trampolineSize = 64 });
+    SFSE::Init(a_sfse, { .trampoline = true, .trampolineSize = 128 });
 
 #if defined(ACP_ENABLE_RESEARCH_TOOLS)
     const auto earlyResearchConfig =

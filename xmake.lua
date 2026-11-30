@@ -98,6 +98,8 @@ local release_sources = {
     "src/runtime/DirectInputProvider.cpp",
     "src/runtime/AimRestriction.cpp",
     "src/runtime/CameraLook.cpp",
+    "src/runtime/DecoupledFlight.cpp",
+    "src/runtime/DecoupledFlightModel.cpp",
     "src/runtime/FreeCamera.cpp",
     "src/runtime/FreeCameraAxes.cpp",
     "src/runtime/LookAxes.cpp",
@@ -117,6 +119,7 @@ local release_sources = {
     "src/runtime/WalkSpeedRuntime.cpp",
     "src/scaleform/ScaleformMenuBridge.cpp",
     "src/ui/ControlPanelMenu.cpp",
+    "src/ui/FlightMarkerMenu.cpp",
     "src/ui/FlightPages.cpp",
     "src/ui/MenuAudioIntegration.cpp",
     "src/ui/MenuMessaging.cpp",
@@ -259,6 +262,16 @@ target("freecam_axes_test", function()
     add_files("src/runtime/FreeCameraAxes.cpp", "src/runtime/FlightAxes.cpp",
         "src/runtime/LegacyHotasToken.cpp", "src/runtime/ShipBindings.cpp",
         "tests/FreeCameraAxesTests.cpp")
+end)
+
+target("decoupled_flight_test", function()
+    set_kind("binary")
+    set_default(false)
+    add_tests("config_dualstick_and_physics")
+    add_includedirs("include")
+    add_files("src/runtime/DecoupledFlightModel.cpp", "src/runtime/FlightAxes.cpp",
+        "src/runtime/LegacyHotasToken.cpp", "src/runtime/ShipBindings.cpp",
+        "tests/DecoupledFlightTests.cpp")
 end)
 
 target("aim_restriction_policy_test", function()

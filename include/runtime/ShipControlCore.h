@@ -31,9 +31,10 @@ namespace AbsoluteControl::Runtime
         [[nodiscard]] bool GateOpen() const noexcept { return gateOpen_; }
 
         // Axes read off the bus each tick. Slot 0 is the walk speed axis, 1 to 9 the flight
-        // axes, 10 to 15 the look axes, and 16 to 22 the free camera axes (forward, sideways,
-        // vertical, yaw, pitch, roll, speed limit). Nothing is read for a slot that's unbound.
-        static constexpr std::size_t kAxisSlots = 23;
+        // axes, 10 to 15 the look axes, 16 to 22 the free camera axes, 23 to 28 the
+        // dedicated 6DoF axes (fwd, lat, vert, pitch, yaw, roll), and 29 to 34 the bespoke
+        // Arrow axes (fwd, lat, vert, pitch, yaw, roll). Nothing is read for a slot that's unbound.
+        static constexpr std::size_t kAxisSlots = 35;
         void SetAxisBinding(ConfiguredBinding binding) { SetAxisBinding(0, std::move(binding)); }
         void SetAxisBinding(std::size_t slot, ConfiguredBinding binding);
         // -1 to 1, or nothing if the axis is unbound, missing, stale or has no known range.
@@ -48,8 +49,10 @@ namespace AbsoluteControl::Runtime
         }
 
         // Buttons that aren't ship actions, read off the bus each tick whether piloting or not.
-        // Slots 0..1 are Look, 2 is FreeCamToggle, 3 is FreeCamLock, 4 is FreeCamResetRoll.
-        static constexpr std::size_t kButtonSlots = 5;
+        // Slots 0..1 are Look, 2..4 are Free Camera, 5..9 are Decoupled 6DoF (toggle, free rot,
+        // parking brake, custom boost, coupled assist toggle), and 10..11 are bespoke Arrow
+        // boost and brake buttons.
+        static constexpr std::size_t kButtonSlots = 12;
         void SetButtonBinding(std::size_t slot, ConfiguredBinding binding);
         [[nodiscard]] bool ButtonDown(std::size_t slot) const noexcept
         {
@@ -86,10 +89,15 @@ namespace AbsoluteControl::Runtime
         ActionSink sink_;
         ControlLog log_;
         ButtonRouter router_;
+        ButtonRouter secondaryRouter_;
         PilotSignal pilot_;
         std::vector<Resolved> resolved_;
+        std::vector<Resolved> secondaryResolved_;
         std::vector<DeviceDraft::Device> slots_;
         std::vector<ButtonSample> samples_;
+        std::vector<ButtonSample> secondarySamples_;
+        std::vector<bool> heldPrimary_;
+        std::vector<bool> heldSecondary_;
         std::vector<DeviceDraft::Sample> buffer_;
         std::uint64_t cursor_{};
         bool reconciled_{};

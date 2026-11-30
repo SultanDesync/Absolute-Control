@@ -33,8 +33,11 @@ namespace AbsoluteControl::Runtime
 
     ShipControlCore::ShipControlCore(ShipBindingConfig config, ActionSink sink, ControlLog log) :
         config_(std::move(config)), sink_(std::move(sink)), log_(std::move(log)),
-        router_(config_.bindings.size()), resolved_(config_.bindings.size()),
-        samples_(config_.bindings.size()), buffer_(DeviceStore::kChannelLimit)
+        router_(config_.bindings.size()), secondaryRouter_(config_.secondaryBindings.size()),
+        resolved_(config_.bindings.size()), secondaryResolved_(config_.secondaryBindings.size()),
+        samples_(config_.bindings.size()), secondarySamples_(config_.secondaryBindings.size()),
+        heldPrimary_(config_.bindings.size(), false), heldSecondary_(config_.bindings.size(), false),
+        buffer_(DeviceStore::kChannelLimit)
     {}
 
     void ShipControlCore::SetAxisBinding(std::size_t slot, ConfiguredBinding binding)
@@ -107,17 +110,22 @@ namespace AbsoluteControl::Runtime
         }
 
         std::size_t bound{}, problems{};
-        for (std::size_t index = 0; index < config_.bindings.size(); ++index) {
-            const auto& binding = config_.bindings[index];
-            const Resolved next = config_.enabled ? Resolve(binding, snapshot) : Resolved{};
-            if (next.status == BindingStatus::Bound) ++bound;
-            else if (next.status != BindingStatus::Unbound) ++problems;
-            if (next.status != resolved_[index].status) {
-                log_("ship_binding", std::format("action={} status={} token={}",
-                    binding.actionId, ToString(next.status), binding.token));
+        const auto reconcileList = [&](const std::vector<ConfiguredBinding>& bindings, std::vector<Resolved>& targets,
+            std::string_view logEvent) {
+            for (std::size_t index = 0; index < bindings.size() && index < targets.size(); ++index) {
+                const auto& binding = bindings[index];
+                const Resolved next = config_.enabled ? Resolve(binding, snapshot) : Resolved{};
+                if (next.status == BindingStatus::Bound) ++bound;
+                else if (next.status != BindingStatus::Unbound) ++problems;
+                if (next.status != targets[index].status) {
+                    log_(logEvent, std::format("action={} status={} token={}",
+                        binding.actionId, ToString(next.status), binding.token));
+                }
+                targets[index] = next;
             }
-            resolved_[index] = next;
-        }
+        };
+        reconcileList(config_.bindings, resolved_, "ship_binding");
+        reconcileList(config_.secondaryBindings, secondaryResolved_, "ship_binding_secondary");
         log_("ship_bindings_resolved", std::format("enabled={} bound={} problems={} devices={}",
             config_.enabled ? 1 : 0, bound, problems, snapshot.devices.size()));
 
@@ -147,6 +155,7 @@ namespace AbsoluteControl::Runtime
     void ShipControlCore::SampleButtons(const DeviceStore& devices, std::uint64_t now)
     {
         std::ranges::fill(samples_, ButtonSample{});
+        std::ranges::fill(secondarySamples_, ButtonSample{});
         for (auto& axis : axes_) axis.value.reset();
         for (auto& button : buttons_) button.down = false;
         for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
@@ -156,13 +165,18 @@ namespace AbsoluteControl::Runtime
                 static_cast<std::uint32_t>(buffer_.size()), &required, now, kMaximumFrameAgeNanoseconds);
             if (result == D::Result::StaleGeneration || result == D::Result::NotFound) reconciled_ = false;
             if (result != D::Result::Ok || frame.validity != D::Validity::Valid) continue;
-            for (std::size_t index = 0; index < resolved_.size(); ++index) {
-                const auto& entry = resolved_[index];
-                if (entry.status != BindingStatus::Bound || entry.deviceSlot != slot || entry.channelIndex >= required) continue;
-                const auto& sample = buffer_[entry.channelIndex];
-                if (sample.validity != D::Validity::Valid || config_.bindings[index].channel != sample.channel) continue;
-                samples_[index] = { true, sample.value[0] != 0, sample.pressCount };
-            }
+            const auto sampleList = [&](const std::vector<ConfiguredBinding>& bindings, const std::vector<Resolved>& entries,
+                std::vector<ButtonSample>& outSamples) {
+                for (std::size_t index = 0; index < entries.size() && index < bindings.size() && index < outSamples.size(); ++index) {
+                    const auto& entry = entries[index];
+                    if (entry.status != BindingStatus::Bound || entry.deviceSlot != slot || entry.channelIndex >= required) continue;
+                    const auto& sample = buffer_[entry.channelIndex];
+                    if (sample.validity != D::Validity::Valid || bindings[index].channel != sample.channel) continue;
+                    outSamples[index] = { true, sample.value[0] != 0, sample.pressCount };
+                }
+            };
+            sampleList(config_.bindings, resolved_, samples_);
+            sampleList(config_.secondaryBindings, secondaryResolved_, secondarySamples_);
             for (auto& axis : axes_) {
                 if (axis.resolved.status != BindingStatus::Bound || axis.resolved.deviceSlot != slot ||
                     axis.resolved.channelIndex >= required) continue;
@@ -199,8 +213,23 @@ namespace AbsoluteControl::Runtime
             gateLogged_ = true;
         }
         gateOpen_ = gateOpen;
-        router_.Update(gateOpen_, std::span<const ButtonSample>(samples_), [this](std::size_t index, bool held) {
-            sink_(config_.bindings[index].actionId, held);
+        const auto dispatch = [&](std::vector<bool>& selfHeld, const std::vector<bool>& peerHeld,
+            std::size_t index, bool held) {
+            if (index >= config_.bindings.size()) return;
+            if (held) {
+                const bool was = selfHeld[index] || peerHeld[index];
+                selfHeld[index] = true;
+                if (!was) sink_(config_.bindings[index].actionId, true);
+            } else {
+                selfHeld[index] = false;
+                if (!peerHeld[index]) sink_(config_.bindings[index].actionId, false);
+            }
+        };
+        router_.Update(gateOpen_, std::span<const ButtonSample>(samples_), [&](std::size_t index, bool held) {
+            dispatch(heldPrimary_, heldSecondary_, index, held);
+        });
+        secondaryRouter_.Update(gateOpen_, std::span<const ButtonSample>(secondarySamples_), [&](std::size_t index, bool held) {
+            dispatch(heldSecondary_, heldPrimary_, index, held);
         });
     }
 }

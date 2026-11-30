@@ -4,11 +4,15 @@
     "swfVersion":  18,
     "playerGlobalCommit":  "fef560243029214656d83fc673be0267a1ea0816",
     "sourceSha256":  "09E089196705E6101C9642C5B08A7F94BAC3A9D6C2EA6DE3F147FE8C48CF8355",
-    "sourceTreeSha256":  "35071B76F792E00678CA7A0F611BF474BBF9ADD39A11D1A26980B38F3F1303EF",
+    "sourceTreeSha256":  "BAFF8BC18585E1DCE58DA53499ECBDE79D64B463FE5BAA62E4BCE9A09F0E1405",
     "sources":  [
                     {
                         "path":  "AbsoluteControlPanelMenu.as",
                         "sha256":  "09E089196705E6101C9642C5B08A7F94BAC3A9D6C2EA6DE3F147FE8C48CF8355"
+                    },
+                    {
+                        "path":  "AbsoluteFlightMarker.as",
+                        "sha256":  "372887E1651C2D05CB94951336B0915E22CD63BDCB1658661FBB861E4E9C0170"
                     },
                     {
                         "path":  "AbsoluteWalkGauge.as",
@@ -99,5 +103,5 @@
                         "sha256":  "9F7365D85F6249B7E75F18E4B55C90D806CC0B905BA12FFC86351A38A902290E"
                     }
                 ],
-    "outputSha256":  "2F1A7A0042F305EA5153DBE8D249AAB56A4623A8898E78087CEDBAEA6C1AEA7D"
+    "outputSha256":  "BCE0F7E39E37F49408B7E7AC3EFA97A2387D9794C08A8F1A90EB2FAA4722291B"
 }

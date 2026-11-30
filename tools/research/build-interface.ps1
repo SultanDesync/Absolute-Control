@@ -26,7 +26,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 $env:PLAYERGLOBAL_HOME = $playerGlobalRoot
 Import-Module -Name $sourceProvenanceModule -Force
 
-foreach ($movie in @('AbsoluteControlPanelMenu', 'AbsoluteWalkGauge')) {
+foreach ($movie in @('AbsoluteControlPanelMenu', 'AbsoluteWalkGauge', 'AbsoluteFlightMarker')) {
     $source = Join-Path $sourceRoot "$movie.as"
     $output = Join-Path $outputDirectory "$movie.swf"
     $buildInfo = Join-Path $outputDirectory "$movie.build.json"

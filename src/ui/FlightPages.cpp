@@ -8,6 +8,8 @@
 #include "runtime/BackendRuntime.h"
 #include "runtime/ButtonCapture.h"
 #include "runtime/ControlSettings.h"
+#include "runtime/DecoupledFlight.h"
+#include "runtime/DecoupledFlightModel.h"
 #include "runtime/FlightAxes.h"
 #include "runtime/FlightTelemetry.h"
 #include "runtime/ShipBindings.h"
@@ -493,7 +495,23 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
                     break;
                 case Kind::Text:
                     output->kind = Api::ValueKind::String;
-                    Copy(output->stringValue, row->target);
+                    if (row->id == "decoupled-ship-status") {
+                        const auto ship = Rt::DecoupledFlight::CurrentShipContext();
+                        const auto savedShips = Rt::ParseEnabledShips(
+                            Rt::ControlSettings::Instance().Get("DecoupledFlight", "EnabledShips").value_or(""));
+                        if (!ship.hasShip) {
+                            Copy(output->stringValue, std::format("No active ship  |  Saved ships: {}", savedShips.size()));
+                        } else {
+                            const bool inList = std::ranges::find(savedShips, ship.shipKey) != savedShips.end();
+                            const auto tel = Rt::DecoupledFlight::CurrentTelemetry();
+                            Copy(output->stringValue, std::format("{} ({})  |  Arrow:{}  Bay:{}  Listed:{}  Active:{}",
+                                ship.shipName, ship.shipKey, ship.isArrow ? "Yes" : "No",
+                                ship.bayLinkPresent ? "Online" : "Off", inList ? "Yes" : "No",
+                                tel.active ? "Yes" : "No"));
+                        }
+                    } else {
+                        Copy(output->stringValue, row->target);
+                    }
                     break;
                 case Kind::Choice:
                     output->kind = Api::ValueKind::Integer;
@@ -571,6 +589,27 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
                 auto& page = *static_cast<Page*>(context);
                 const std::scoped_lock lock{ page.mutex };
                 const auto* row = Find(page, rawId);
+                if (row && row->id == "decoupled-toggle-ship") {
+                    const auto ship = Rt::DecoupledFlight::CurrentShipContext();
+                    if (!ship.hasShip || ship.shipKey.empty()) return Api::Result::Rejected;
+                    auto& settings = Rt::ControlSettings::Instance();
+                    auto cfg = Rt::LoadDecoupledFlightConfig(settings.Merged());
+                    const bool nowListed = Rt::ToggleEnabledShip(cfg, ship.shipKey);
+                    settings.Set("DecoupledFlight", "EnabledShips", Rt::FormatEnabledShips(cfg.enabledShips));
+                    const bool saved = settings.Save();
+                    settings.Publish();
+                    EvidenceLog::Event("decoupled_ship_toggled", std::format("ship={} listed={} saved={}",
+                        ship.shipKey, nowListed ? 1 : 0, saved ? 1 : 0));
+                    return saved ? Api::Result::Ok : Api::Result::WriteFailure;
+                }
+                if (row && row->id == "decoupled-clear-ships") {
+                    auto& settings = Rt::ControlSettings::Instance();
+                    settings.Set("DecoupledFlight", "EnabledShips", "");
+                    const bool saved = settings.Save();
+                    settings.Publish();
+                    EvidenceLog::Event("decoupled_ships_cleared", std::format("saved={}", saved ? 1 : 0));
+                    return saved ? Api::Result::Ok : Api::Result::WriteFailure;
+                }
                 if (row && row->kind == Kind::Reset) {
                     // The menu has already asked the player to confirm.
                     auto& settings = Rt::ControlSettings::Instance();
@@ -830,7 +869,9 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
         std::vector<Row> ButtonRows()
         {
             std::vector<Row> rows;
-            rows.push_back(Header("buttons-about", "Ship buttons", "Each button presses the key the game has for that action, so your in-game key bindings still decide what it does."));
+            rows.push_back(Header("buttons-about", "Ship buttons",
+                "Each button presses the key the game has for that action. Every action also has a (2nd) slot so you can "
+                "double-bind throttle grip and dual-stick hats."));
             rows.push_back({ Kind::Toggle, "buttons-enabled", "Enabled", "Turn every ship button off without losing the bindings.",
                 "ShipButtons", "Enabled", 1.0 });
             rows.push_back({ Kind::Toggle, "buttons-follow", "Follow game key rebinds", "On: a button presses whatever key the game currently has for its action. Off: it always presses the game's default key.",
@@ -871,6 +912,10 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
                         targetButton ? "Only used when Cycle target system with is set to Own buttons. Press the button or hat you want to use. Delete clears it." :
                             "Press the button or hat you want to use. Delete clears it.",
                         "ShipButtons", std::string(Rt::ShipSettingKey(index)) });
+                    rows.push_back({ Kind::Button, "button-" + std::string(action->actionId) + "-alt",
+                        std::string(action->displayLabel) + " (2nd)",
+                        "Optional second button or hat for the same action (e.g. left stick alongside throttle grip). Delete clears it.",
+                        "ShipButtonsSecondary", std::string(Rt::ShipSettingKey(index)) });
                 }
             }
             return rows;
@@ -1024,6 +1069,266 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
             return row;
         }
 
+        void AddDecoupledAxis(std::vector<Row>& rows, std::string_view id, std::string_view title,
+            std::string_view about, std::string_view section, std::string_view axisDescription)
+        {
+            const std::string name(id), where(section);
+            rows.push_back(Header(name + "-group", std::string(title), std::string(about)));
+            rows.push_back({ Kind::Axis, name + "-axis", "Axis",
+                std::string(axisDescription), where, "Axis" });
+            rows.push_back({ Kind::Toggle, name + "-invert", "Invert", "Swap the axis's direction.", where, "Invert", 0.0 });
+            rows.push_back({ Kind::Percent, name + "-deadzone", "Deadzone (%)",
+                "Travel around centre that commands zero output.", where, "Deadzone", 5, 0, 50, 1 });
+            rows.push_back({ Kind::Percent, name + "-saturation", "Full output at (%)",
+                "Deflection that reaches full output.", where, "FullOutputAt", 100, 5, 100, 5 });
+            rows.push_back({ Kind::Percent, name + "-sensitivity", "Sensitivity (%)",
+                "Scales this axis's output.", where, "Sensitivity", 100, 10, 200, 5 });
+        }
+
+        std::vector<Row> DecoupledRows()
+        {
+            std::vector<Row> rows;
+            rows.push_back(Header("decoupled-about", "Decoupled 6DoF Flight",
+                "Bespoke 6DoF Newtonian fighter flight model with dual-stick zero-center coasting, "
+                "custom overheat boost, parking brake, and G-force blackout/redout simulation."));
+            rows.push_back({ Kind::Toggle, "decoupled-enabled", "Enabled",
+                "Enable the 6DoF decoupled flight module.", "DecoupledFlight", "Enabled", 1.0 });
+            rows.push_back(Line("decoupled-ship-status", "Active ship",
+                "Live ship identity, Avro Arrow / Parasite Bay link status, and per-ship list status.", ""));
+            rows.push_back({ Kind::Action, "decoupled-toggle-ship", "Toggle 6DoF for current ship",
+                "Add or remove the ship you are currently piloting from the per-ship 6DoF list." });
+            rows.push_back({ Kind::Reset, "decoupled-clear-ships", "Clear per-ship list",
+                "Remove all saved ships from the per-ship 6DoF list. This cannot be undone." });
+
+            Row scope{ Kind::Choice, "decoupled-scope", "Apply to ships",
+                "Which ships use 6DoF flight: Avro Arrows + listed ships, only listed ships, all ships, or off.",
+                "DecoupledFlight", "Scope" };
+            scope.choices = {
+                { "ArrowAndTagged", "Arrows + listed ships" },
+                { "PerShip", "Listed ships only" },
+                { "AllShips", "All ships" },
+                { "Off", "Off" },
+            };
+            scope.maximum = static_cast<int>(scope.choices.size()) - 1;
+            rows.push_back(std::move(scope));
+
+            Row activation{ Kind::Choice, "decoupled-activation", "Activation",
+                "Auto-engage enters 6DoF automatically on qualifying ships. Manual waits for your Toggle button or key.",
+                "DecoupledFlight", "Activation" };
+            activation.choices = { { "AutoEngage", "Auto-engage" }, { "ManualToggle", "Manual toggle" } };
+            activation.maximum = static_cast<int>(activation.choices.size()) - 1;
+            rows.push_back(std::move(activation));
+
+            Row defMode{ Kind::Choice, "decoupled-default-mode", "Default mode",
+                "Decoupled keeps rotation rate-stabilized. Full Newtonian preserves angular momentum too.",
+                "DecoupledFlight", "DefaultMode" };
+            defMode.choices = { { "Decoupled", "Decoupled (rate rotation)" }, { "FullNewtonian", "Full Newtonian (free rotation)" } };
+            defMode.maximum = static_cast<int>(defMode.choices.size()) - 1;
+            rows.push_back(std::move(defMode));
+
+            rows.push_back({ Kind::Toggle, "decoupled-coupled", "Coupled flight assist",
+                "Optional speed-matching assist along the nose that damps sideways drift when strafe sticks are released.",
+                "DecoupledFlight", "CoupledAssist", 0.0 });
+            rows.push_back({ Kind::Toggle, "decoupled-bay-tuning", "Use Arrow bay console tuning",
+                "Allow the Robotique Lachance console in the Parasite Bay to set the Arrow's mode and tuning.",
+                "DecoupledFlight", "UseBayTuning", 1.0 });
+            rows.push_back({ Kind::Toggle, "decoupled-hud", "Show 6DoF HUD (TVI, G-meter, boost)",
+                "Display the green/red TVI, G-force meter, boost heat gauge, space brake banner, and G vignette.",
+                "DecoupledFlight", "ShowHudMarker", 1.0 });
+
+            rows.push_back(Header("decoupled-controls", "Dual-stick & cockpit controls",
+                "Assumes dual-stick input where centered longitudinal stick gives zero acceleration and preserves momentum."));
+            Row inputMode{ Kind::Choice, "decoupled-input-mode", "Forward / retro input",
+                "Centered dual stick: center is coast, push forward/back for analog thrust. Unipolar lever: uses Throttle page zones.",
+                "DecoupledFlight", "LongitudinalInput" };
+            inputMode.choices = { { "CenteredDualStick", "Centered dual stick" }, { "UnipolarThrottle", "Unipolar throttle lever" } };
+            inputMode.maximum = static_cast<int>(inputMode.choices.size()) - 1;
+            rows.push_back(std::move(inputMode));
+
+            Row brakeMode{ Kind::Choice, "decoupled-brake-mode", "Space brake mode",
+                "Hold to brake acts as an active space brake with fine creep override. Latched toggles on until pressed again.",
+                "DecoupledFlight", "BrakeMode" };
+            brakeMode.choices = { { "HoldYielding", "Hold to brake (space brake)" }, { "Latched", "Latched toggle (parking)" } };
+            brakeMode.maximum = static_cast<int>(brakeMode.choices.size()) - 1;
+            rows.push_back(std::move(brakeMode));
+
+            rows.push_back({ Kind::Button, "decoupled-toggle-btn", "Toggle 6DoF button",
+                "Switch between 6DoF and Stock flight. Keyboard default: F7.", "DecoupledFlight", "ToggleButton" });
+            rows.push_back({ Kind::Button, "decoupled-rot-btn", "Free rotation toggle button",
+                "Switch between rate-stabilized rotation and full Newtonian torque. Keyboard default: F8.",
+                "DecoupledFlight", "FreeRotationButton" });
+            rows.push_back({ Kind::Button, "decoupled-brake-btn", "Space brake button",
+                "Fires retro and RCS thrusters to arrest velocity (combine with Boost for max braking). Keyboard default: X.",
+                "DecoupledFlight", "BrakeButton" });
+            rows.push_back({ Kind::Button, "decoupled-boost-btn", "Bespoke boost button",
+                "Dedicated button for 6DoF overheat boost (Fire Boosters, Fire Boosters (2nd), and Left Shift also work automatically).",
+                "DecoupledFlight", "BoostButton" });
+            rows.push_back({ Kind::Button, "decoupled-coupled-btn", "Coupled assist toggle button",
+                "Toggles optional coupled speed-hold flight assist in flight.", "DecoupledFlight", "CoupledToggleButton" });
+
+            rows.push_back(Header("decoupled-tuning", "Fighter flight model tuning",
+                "Asymmetrical fighter thrust profile scaled to Starfield's 150 cruise / top boost envelope."));
+            rows.push_back({ Kind::Percent, "dec-accel-scale", "Acceleration scale (%)",
+                "Overall thrust authority multiplier.", "DecoupledFlight", "AccelerationScale", 100, 25, 300, 5 });
+            rows.push_back({ Kind::Percent, "dec-fwd-ratio", "Forward ratio (%)",
+                "Main engine share of base authority.", "DecoupledFlight", "ForwardRatio", 100, 25, 200, 5 });
+            rows.push_back({ Kind::Percent, "dec-retro-ratio", "Retro ratio (%)",
+                "Strong reverse braking thrust share.", "DecoupledFlight", "RetroRatio", 85, 10, 150, 5 });
+            rows.push_back({ Kind::Percent, "dec-lat-ratio", "Lateral ratio (%)",
+                "Lateral RCS strafe share.", "DecoupledFlight", "LateralRatio", 65, 10, 150, 5 });
+            rows.push_back({ Kind::Percent, "dec-up-ratio", "Up ratio (%)",
+                "High-power upward launch and pitch-pull thrust share.", "DecoupledFlight", "UpRatio", 80, 10, 150, 5 });
+            rows.push_back({ Kind::Percent, "dec-down-ratio", "Down ratio (%)",
+                "Reduced ventral downward thrust share.", "DecoupledFlight", "DownRatio", 45, 10, 150, 5 });
+            rows.push_back({ Kind::Percent, "dec-rcs-scale", "RCS scale (%)",
+                "Combined multiplier on retro, lateral, up, and down thrusters.", "DecoupledFlight", "RcsScale", 100, 25, 300, 5 });
+            rows.push_back({ Kind::Percent, "dec-fade", "Accel fade exponent (x100)",
+                "Slows acceleration smoothly as you climb toward top boost speed. 185 = 1.85, 0 = off.",
+                "DecoupledFlight", "AccelFadeExponent", 185, 0, 500, 5 });
+            rows.push_back({ Kind::Percent, "dec-momentum", "Momentum parity (%)",
+                "Matches braking and turning cost to what building that speed took (100% = full Fighter feel).",
+                "DecoupledFlight", "MomentumParity", 100, 0, 100, 5 });
+            rows.push_back({ Kind::Percent, "dec-bleed", "Overspeed bleed (tenths of sec)",
+                "Time constant pulling overspeed gently back to the cap. 20 = 2.0 s, 0 = off.",
+                "DecoupledFlight", "OverspeedBleedTenths", 20, 0, 100, 5 });
+            rows.push_back({ Kind::Percent, "dec-jerk", "Jerk limit (m/s^3)",
+                "Smooths sudden thrust onset. 0 = instant.", "DecoupledFlight", "JerkLimit", 120, 0, 500, 10 });
+            rows.push_back({ Kind::Percent, "dec-turn", "Turn rate scale (%)",
+                "Scales pitch, roll, and yaw rotation rates.", "DecoupledFlight", "TurnRate", 100, 25, 250, 5 });
+            rows.push_back({ Kind::Toggle, "dec-autobank", "Auto-bank on yaw",
+                "Off gives pure yaw without unwanted roll.", "DecoupledFlight", "AutoBankOnYaw", 0.0 });
+            rows.push_back({ Kind::Percent, "dec-curve", "Stick response curve (%)",
+                "Expo curve on dual-stick thrust (100 = linear, 135 = responsive center).",
+                "DecoupledFlight", "StickCurve", 135, 100, 300, 10 });
+            rows.push_back({ Kind::Percent, "dec-max-speed", "Max speed (m/s, 0 = boost cap)",
+                "0 uses each ship's full top boost speed. Set above 0 to override.",
+                "DecoupledFlight", "MaxSpeed", 0, 0, 2000, 25 });
+
+            rows.push_back(Header("decoupled-boost", "Custom overheat boost",
+                "Multiplies 6-axis acceleration without raising the speed cap, warming through a hot zone before overheat."));
+            rows.push_back({ Kind::Toggle, "dec-boost-on", "Custom boost enabled",
+                "Use the mod's heat-budget boost in 6DoF flight.", "DecoupledFlight", "BoostEnabled", 1.0 });
+            rows.push_back({ Kind::Percent, "dec-boost-mul", "Boost acceleration (%)",
+                "Acceleration multiplier at full hot-zone strength (220 = 2.2x).",
+                "DecoupledFlight", "BoostMultiplier", 220, 100, 400, 10 });
+            rows.push_back({ Kind::Percent, "dec-boost-heat", "Heat time (tenths of sec)",
+                "Continuous boost seconds from cold to overheat (60 = 6.0 s).",
+                "DecoupledFlight", "BoostHeatTenths", 60, 10, 150, 5 });
+            rows.push_back({ Kind::Percent, "dec-boost-cool", "Cool time (tenths of sec)",
+                "Seconds to cool from full heat to cold (70 = 7.0 s).",
+                "DecoupledFlight", "BoostCoolTenths", 70, 10, 200, 5 });
+            rows.push_back({ Kind::Percent, "dec-boost-relight", "Relight threshold (%)",
+                "Heat must cool below this level before boost unlocks after overheat.",
+                "DecoupledFlight", "BoostRelight", 30, 0, 90, 5 });
+            rows.push_back({ Kind::Percent, "dec-boost-cold", "Cold boost strength (%)",
+                "Share of boost delivered when cold before reaching the hot zone.",
+                "DecoupledFlight", "BoostColdStrength", 50, 0, 100, 5 });
+            rows.push_back({ Kind::Percent, "dec-boost-hot", "Hot zone start (%)",
+                "Heat percentage where boost reaches full strength.",
+                "DecoupledFlight", "BoostHotZone", 70, 20, 95, 5 });
+
+            rows.push_back(Header("decoupled-g", "G-force simulation",
+                "Positive-G blackout and negative-G crimson redout vignette driven by real 6DoF acceleration."));
+            rows.push_back({ Kind::Toggle, "dec-g-on", "G-force effects enabled",
+                "Simulate blackout/redout strain above tolerance.", "DecoupledFlight", "GEffectsEnabled", 1.0 });
+            rows.push_back({ Kind::Toggle, "dec-g-ctrl", "Blackout takes control",
+                "Pilot inputs drop out during G-LOC/redout until strain recovers.",
+                "DecoupledFlight", "GBlackoutControls", 1.0 });
+            rows.push_back({ Kind::Percent, "dec-g-scale", "G unit scale (%)",
+                "Scales simulated G-load relative to ship acceleration.",
+                "DecoupledFlight", "GUnitScale", 100, 20, 500, 10 });
+            rows.push_back({ Kind::Percent, "dec-g-up", "Tolerance +G up (tenths g)",
+                "Positive canopy-up G before blackout strain builds (60 = 6.0 g).",
+                "DecoupledFlight", "GToleranceUp", 60, 10, 400, 5 });
+            rows.push_back({ Kind::Percent, "dec-g-down", "Tolerance -G down / redout (tenths g)",
+                "Negative-G tolerance before crimson redout builds (30 = 3.0 g).",
+                "DecoupledFlight", "GToleranceDown", 30, 10, 400, 5 });
+            rows.push_back({ Kind::Percent, "dec-g-lat", "Tolerance sideways (tenths g)",
+                "Lateral G tolerance (50 = 5.0 g).", "DecoupledFlight", "GToleranceLateral", 50, 10, 400, 5 });
+            rows.push_back({ Kind::Percent, "dec-g-fwd", "Tolerance forward/back (tenths g)",
+                "Longitudinal G tolerance (90 = 9.0 g).", "DecoupledFlight", "GToleranceForward", 90, 10, 600, 5 });
+            rows.push_back({ Kind::Percent, "dec-g-onset", "Strain onset (tenths of sec)",
+                "Seconds at 2x tolerance from clear vision to blackout (35 = 3.5 s).",
+                "DecoupledFlight", "GOnsetTenths", 35, 5, 200, 5 });
+            rows.push_back({ Kind::Percent, "dec-g-rec", "Strain recovery (tenths of sec)",
+                "Seconds to recover once back under tolerance (40 = 4.0 s).",
+                "DecoupledFlight", "GRecoveryTenths", 40, 5, 200, 5 });
+
+            rows.push_back(Header("decoupled-brake-cfg", "Space brake",
+                "Arrests velocity with real thruster authority (combine with Boost for afterburner braking)."));
+            rows.push_back({ Kind::Percent, "dec-brake-str", "Brake strength (%)",
+                "Share of thruster authority used for braking.", "DecoupledFlight", "BrakeStrength", 100, 10, 100, 5 });
+            rows.push_back({ Kind::Percent, "dec-brake-ov", "Held brake override (%)",
+                "Thrust share that pushes through a held brake for fine docking creep.",
+                "DecoupledFlight", "BrakeOverride", 10, 0, 50, 2 });
+            rows.push_back({ Kind::Percent, "dec-brake-settle", "Settle time (tenths of sec)",
+                "Exponential flare settle time near zero speed (4 = 0.4 s).",
+                "DecoupledFlight", "BrakeSettleTenths", 4, 1, 30, 1 });
+            return rows;
+        }
+
+        std::vector<Row> DecoupledInputsRows()
+        {
+            constexpr std::string_view kSixDofAxisDesc =
+                "Dedicated 6DoF axis (active only in Doc Hudson's 6DoF mode; native flight stays on Throttle/Flight Axes).";
+            constexpr std::string_view kArrowAxisDesc =
+                "Optional Arrow-only override when Arrow bespoke inputs are enabled (falls back to 6DoF, then native).";
+
+            std::vector<Row> rows;
+            rows.push_back(Header("decoupled-inputs-about", "6DoF / Doc Hudson's Inputs (HOSAS)",
+                "Lets you keep HOTAS Throttle for native flight and bind dual sticks here for 6DoF."));
+            AddDecoupledAxis(rows, "decoupled-fwd", "6DoF Forward / Retro thrust",
+                "Centered dual-stick axis for forward and reverse acceleration.", "DecoupledForward", kSixDofAxisDesc);
+            AddDecoupledAxis(rows, "decoupled-lat", "6DoF Lateral thrust",
+                "Centered dual-stick axis for port and starboard acceleration.", "DecoupledLateral", kSixDofAxisDesc);
+            AddDecoupledAxis(rows, "decoupled-vert", "6DoF Vertical thrust",
+                "Centered dual-stick axis for dorsal and ventral acceleration.", "DecoupledVertical", kSixDofAxisDesc);
+            AddDecoupledAxis(rows, "decoupled-pitch", "6DoF Pitch rotation",
+                "Optional dedicated pitch stick axis while 6DoF is active.", "DecoupledPitch", kSixDofAxisDesc);
+            AddDecoupledAxis(rows, "decoupled-yaw", "6DoF Yaw rotation",
+                "Optional dedicated yaw stick/rudder axis while 6DoF is active.", "DecoupledYaw", kSixDofAxisDesc);
+            AddDecoupledAxis(rows, "decoupled-roll", "6DoF Roll rotation",
+                "Optional dedicated roll stick axis while 6DoF is active.", "DecoupledRoll", kSixDofAxisDesc);
+
+            rows.push_back(Header("arrow-inputs-about", "Avro Arrow Bespoke Inputs",
+                "Optional craft-specific dual-stick override for the Arrow when flying 6DoF."));
+            rows.push_back({ Kind::Toggle, "arrow-bespoke-inputs", "Enable bespoke Arrow inputs",
+                "When on, bound Arrow axes and buttons override global 6DoF inputs while piloting the Arrow.",
+                "DecoupledFlight", "ArrowBespokeInputs", 0.0 });
+
+            Row arrowMode{ Kind::Choice, "arrow-input-mode", "Arrow forward / retro input",
+                "Fallback longitudinal mode on the Arrow if Arrow Forward / Retro axis is unbound.",
+                "DecoupledFlight", "ArrowLongitudinalInput" };
+            arrowMode.choices = {
+                { "Inherit", "Use 6DoF setting" },
+                { "CenteredDualStick", "Centered dual stick" },
+                { "UnipolarThrottle", "Unipolar throttle lever" },
+            };
+            arrowMode.maximum = static_cast<int>(arrowMode.choices.size()) - 1;
+            rows.push_back(std::move(arrowMode));
+
+            rows.push_back({ Kind::Button, "arrow-boost-btn", "Arrow bespoke boost button",
+                "Arrow-only bespoke boost button (always active on the Arrow, even when bespoke axes are off).",
+                "DecoupledFlight", "ArrowBoostButton" });
+            rows.push_back({ Kind::Button, "arrow-brake-btn", "Arrow space brake button",
+                "Arrow-only space brake button (always active on the Arrow alongside your global space brake button).",
+                "DecoupledFlight", "ArrowBrakeButton" });
+
+            AddDecoupledAxis(rows, "arrow-fwd", "Arrow Forward / Retro thrust",
+                "Arrow-only centered longitudinal thrust axis.", "ArrowForward", kArrowAxisDesc);
+            AddDecoupledAxis(rows, "arrow-lat", "Arrow Lateral thrust",
+                "Arrow-only lateral thrust axis.", "ArrowLateral", kArrowAxisDesc);
+            AddDecoupledAxis(rows, "arrow-vert", "Arrow Vertical thrust",
+                "Arrow-only vertical thrust axis.", "ArrowVertical", kArrowAxisDesc);
+            AddDecoupledAxis(rows, "arrow-pitch", "Arrow Pitch rotation",
+                "Arrow-only pitch rotation axis.", "ArrowPitch", kArrowAxisDesc);
+            AddDecoupledAxis(rows, "arrow-yaw", "Arrow Yaw rotation",
+                "Arrow-only yaw rotation axis.", "ArrowYaw", kArrowAxisDesc);
+            AddDecoupledAxis(rows, "arrow-roll", "Arrow Roll rotation",
+                "Arrow-only roll rotation axis.", "ArrowRoll", kArrowAxisDesc);
+            return rows;
+        }
+
         // Where the settings came from, what an import couldn't bring, and the way out.
         std::vector<Row> SettingsRows()
         {
@@ -1129,14 +1434,18 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
             // The menu keeps pointers into these for as long as the game runs.
             static Page throttle{ "throttle", "Throttle", "Bind the lever and set its zones by feel.", "Flight", ThrottleRows() };
             static Page axes{ "flight-axes", "Flight Axes", "Bind and shape pitch, yaw, roll and strafe.", "Flight", AxisRows() };
+            static Page decoupled{ "decoupled-6dof", "Decoupled 6DoF", "6DoF Fighter flight model, overheat boost and G-sim.", "Flight", DecoupledRows() };
+            static Page decoupledInputs{ "decoupled-inputs", "6DoF & Arrow Inputs", "Dedicated dual-stick axes for 6DoF and optional Avro Arrow overrides.", "Flight", DecoupledInputsRows() };
             static Page reticle{ "reticle", "Reticle", "Choose what moves the aiming reticle.", "Flight", ReticleRows() };
             static Page buttons{ "ship-buttons", "Ship Buttons", "Bind buttons and hats to ship actions.", "Flight", ButtonRows() };
             static Page settings{ "settings-file", "Settings File", "Where your settings came from, and how to start fresh.", "Setup", SettingsRows() };
             static Page look{ "look", "Look", "Head tracking and looking around the cockpit.", "Look and Aim", LookRows() };
             static Page freeCamera{ "free-camera", "Free Camera", "Fly Starfield's free camera (tfc) with your HOTAS.", "Look and Aim", FreeCameraRows() };
-            g_pages = { &throttle, &axes, &reticle, &buttons, &look, &freeCamera, &settings };
+            g_pages = { &throttle, &axes, &decoupled, &decoupledInputs, &reticle, &buttons, &look, &freeCamera, &settings };
             RegisterPage(*api, throttle);
             RegisterPage(*api, axes);
+            RegisterPage(*api, decoupled);
+            RegisterPage(*api, decoupledInputs);
             RegisterPage(*api, reticle);
             RegisterPage(*api, buttons);
             RegisterPage(*api, look);

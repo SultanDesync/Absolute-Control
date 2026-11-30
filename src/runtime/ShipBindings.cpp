@@ -234,9 +234,14 @@ namespace AbsoluteControl::Runtime
         const auto enabled = ini.Get("ShipButtons", "Enabled");
         config.enabled = !enabled || Lower(*enabled) != "false";
         config.bindings.reserve(kShipActionCatalog.size());
+        config.secondaryBindings.reserve(kShipActionCatalog.size());
         for (std::size_t index = 0; index < kShipActionCatalog.size(); ++index) {
-            const auto token = ini.Get("ShipButtons", ShipSettingKey(index));
-            config.bindings.push_back(ParseShipBinding(kShipActionCatalog[index].actionId, token ? *token : std::string{}));
+            const auto key = ShipSettingKey(index);
+            const auto actionId = kShipActionCatalog[index].actionId;
+            const auto primaryToken = ini.Get("ShipButtons", key);
+            config.bindings.push_back(ParseShipBinding(actionId, primaryToken ? *primaryToken : std::string{}));
+            const auto secondaryToken = ini.Get("ShipButtonsSecondary", key);
+            config.secondaryBindings.push_back(ParseShipBinding(actionId, secondaryToken ? *secondaryToken : std::string{}));
         }
         return config;
     }
@@ -250,6 +255,13 @@ namespace AbsoluteControl::Runtime
             // Only a binding that can be read is carried; anything else is left unbound.
             entries.push_back({ "ShipButtons", std::string(ShipSettingKey(index)),
                 binding.status == BindingStatus::Bound ? std::string(Trim(binding.token)) : std::string{} });
+        }
+        for (std::size_t index = 0; index < kShipActionCatalog.size() && index < config.secondaryBindings.size(); ++index) {
+            const auto& binding = config.secondaryBindings[index];
+            if (binding.status == BindingStatus::Bound) {
+                entries.push_back({ "ShipButtonsSecondary", std::string(ShipSettingKey(index)),
+                    std::string(Trim(binding.token)) });
+            }
         }
         return entries;
     }
