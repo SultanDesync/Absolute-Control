@@ -29,10 +29,10 @@ namespace AbsoluteControl::Runtime::FlightOutput
 
     // One tick with flight output allowed. boostHeld is the booster key, from a button or
     // the lever's boost zone. mouseSteeringOwned leaves pitch and yaw to another mod.
-    // targeting is Targeting Mode: the aim point is left to the game's auto-aim, and the
-    // stick keeps steering the ship directly in every reticle mode.
+    // targetHeld is a target lock or Targeting Mode: the aim point is left to the game's
+    // auto-aim, and the stick keeps steering the ship directly in every reticle mode.
     void Apply(const FlightConfig& config, const FlightFrame& frame, const Target& target,
-        bool boostHeld, bool mouseSteeringOwned, bool targeting, std::uint64_t nowNanoseconds);
+        bool boostHeld, bool mouseSteeringOwned, bool targetHeld, std::uint64_t nowNanoseconds);
 
     // Hands every lane back to the game. Nothing is zeroed: the game's next store wins.
     void Suspend();

@@ -10,6 +10,7 @@ namespace AbsoluteControl::Runtime
             std::uintptr_t targetingMode{};
             std::uintptr_t manager{};
             std::uintptr_t camera{};
+            std::uintptr_t target{};
         };
 
         template <class T>
@@ -31,6 +32,9 @@ namespace AbsoluteControl::Runtime
                 if (const auto* targeting = *reinterpret_cast<const char* const*>(roots.targetingMode)) {
                     signals.tm = ReadField<std::int32_t>(targeting, 0x54);
                 }
+                // The ship HUD's selected target, as a reference handle. The HUD's aim assist
+                // and the flight rotation smoothing (0x939700) both look it up; zero is none.
+                signals.target = *reinterpret_cast<const volatile std::uint32_t*>(roots.target);
                 if (const auto* camera = *reinterpret_cast<const char* const*>(roots.camera)) {
                     if (const auto* state = ReadField<const char*>(camera, 0x10)) {
                         signals.cam = ReadField<std::uint8_t>(state, 0x50);
@@ -61,7 +65,7 @@ namespace AbsoluteControl::Runtime
     std::optional<FlightSignals> ReadFlightSignals()
     {
         static const Roots roots{ REL::ID(922868).address(), REL::ID(937526).address(),
-            REL::ID(938464).address(), REL::ID(937788).address() };
+            REL::ID(938464).address(), REL::ID(937788).address(), REL::ID(883585).address() };
         FlightSignals signals{};
         if (!ReadGuarded(roots, signals)) return {};
         return signals;

@@ -31,8 +31,9 @@ namespace AbsoluteControl::Runtime
         [[nodiscard]] bool GateOpen() const noexcept { return gateOpen_; }
 
         // Axes read off the bus each tick. Slot 0 is the walk speed axis, 1 to 9 the flight
-        // axes and 10 to 15 the look axes. Nothing is read for a slot that's unbound.
-        static constexpr std::size_t kAxisSlots = 16;
+        // axes, 10 to 15 the look axes, and 16 to 22 the free camera axes (forward, sideways,
+        // vertical, yaw, pitch, roll, speed limit). Nothing is read for a slot that's unbound.
+        static constexpr std::size_t kAxisSlots = 23;
         void SetAxisBinding(ConfiguredBinding binding) { SetAxisBinding(0, std::move(binding)); }
         void SetAxisBinding(std::size_t slot, ConfiguredBinding binding);
         // -1 to 1, or nothing if the axis is unbound, missing, stale or has no known range.
@@ -47,7 +48,8 @@ namespace AbsoluteControl::Runtime
         }
 
         // Buttons that aren't ship actions, read off the bus each tick whether piloting or not.
-        static constexpr std::size_t kButtonSlots = 2;
+        // Slots 0..1 are Look, 2 is FreeCamToggle, 3 is FreeCamLock, 4 is FreeCamResetRoll.
+        static constexpr std::size_t kButtonSlots = 5;
         void SetButtonBinding(std::size_t slot, ConfiguredBinding binding);
         [[nodiscard]] bool ButtonDown(std::size_t slot) const noexcept
         {

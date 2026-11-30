@@ -937,6 +937,85 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
             return rows;
         }
 
+        void AddFreeCamAxis(std::vector<Row>& rows, std::string_view id, std::string_view title,
+            std::string_view about, std::string_view section, bool includeEnabledToggle = false)
+        {
+            const std::string name(id), where(section);
+            rows.push_back(Header(name + "-group", std::string(title), std::string(about)));
+            if (includeEnabledToggle) {
+                rows.push_back({ Kind::Toggle, name + "-enabled", "Enabled",
+                    "Allow roll input in the free camera.", "FreeCamera", "RollEnabled", 1.0 });
+            }
+            rows.push_back({ Kind::Axis, name + "-axis", "Axis",
+                "Move the stick or slider axis you want to use. Delete clears it.", where, "Axis" });
+            rows.push_back({ Kind::Toggle, name + "-invert", "Invert",
+                "Swap the axis's direction.", where, "Invert", 0.0 });
+            rows.push_back({ Kind::Percent, name + "-deadzone", "Deadzone (%)",
+                "Travel around the centre that does nothing.", where, "Deadzone", 6, 0, 50, 1 });
+            rows.push_back({ Kind::Percent, name + "-sensitivity", "Sensitivity (%)",
+                "Scales this axis's output relative to base speed.", where, "Sensitivity", 100, 10, 200, 5 });
+        }
+
+        std::vector<Row> FreeCameraRows()
+        {
+            std::vector<Row> rows;
+            rows.push_back(Header("freecam-about", "Free Camera",
+                "Control Starfield's free camera (tfc) with its own dedicated HOTAS bindings. "
+                "Ship flight output is automatically paused while driving the free camera."));
+            rows.push_back({ Kind::Toggle, "freecam-enabled", "Enabled",
+                "Allow HOTAS free-camera control when toggled on.", "FreeCamera", "Enabled", 1.0 });
+            rows.push_back({ Kind::Button, "freecam-toggle", "On and off button",
+                "Toggles HOTAS free-camera control on and off while in tfc. Ctrl+Alt+F does the same unless changed in the file.",
+                "FreeCamera", "ToggleButton" });
+            rows.push_back({ Kind::Button, "freecam-lock", "Lock rotation button",
+                "Hold to freeze pan, tilt and roll while translating.",
+                "FreeCamera", "LockRotationButton" });
+            rows.push_back({ Kind::Button, "freecam-reset-roll", "Reset roll button",
+                "Levels the camera horizon back to zero roll.",
+                "FreeCamera", "ResetRollButton" });
+            rows.push_back({ Kind::Percent, "freecam-move-speed", "Move speed (%)",
+                "Translation speed scale. 100% is 3 m/s at full throw.",
+                "FreeCamera", "MoveSpeed", 100, 10, 500, 10 });
+            rows.push_back({ Kind::Percent, "freecam-turn-speed", "Turn speed (%)",
+                "Pan, tilt and roll rate scale. 100% is 45 deg/s at full throw.",
+                "FreeCamera", "TurnSpeed", 100, 10, 300, 10 });
+            rows.push_back({ Kind::Percent, "freecam-smoothing", "Smoothing (%)",
+                "Velocity inertia for silky ease-in and ease-out starts and stops.",
+                "FreeCamera", "Smoothing", 75, 0, 95, 5 });
+            rows.push_back({ Kind::Percent, "freecam-curve", "Stick curve (%)",
+                "Exponential response curve. 100% is linear, 200% quadratic, 300% cubic precision near centre.",
+                "FreeCamera", "Curve", 200, 100, 300, 10 });
+
+            rows.push_back(Header("freecam-speed-group", "Speed limit",
+                "Optional lever or rotary axis that continuously scales camera movement speed from slow creep up to full Move speed."));
+            rows.push_back({ Kind::Axis, "freecam-speed-axis", "Speed limit axis",
+                "Bind a throttle lever, slider or rotary to scale movement speed. Delete clears it for constant full Move speed.",
+                "FreeCamera", "SpeedLimitAxis" });
+            rows.push_back({ Kind::Toggle, "freecam-speed-invert", "Invert speed axis",
+                "Swap which end of the lever gives maximum camera speed.",
+                "FreeCamera", "SpeedLimitInvert", 0.0 });
+            rows.push_back({ Kind::Percent, "freecam-speed-min", "Minimum speed (%)",
+                "Lowest speed multiplier when the speed limit axis is at minimum travel.",
+                "FreeCamera", "SpeedLimitMin", 5, 0, 50, 5 });
+            rows.push_back({ Kind::Toggle, "freecam-speed-turn", "Also scale turn speed",
+                "Have the speed limit axis scale pan, tilt and roll rate as well as movement.",
+                "FreeCamera", "SpeedLimitAffectsTurn", 0.0 });
+
+            AddFreeCamAxis(rows, "freecam-fwd", "Move forward / back",
+                "Centred axis for dollying along the camera's view direction.", "FreeCameraForward");
+            AddFreeCamAxis(rows, "freecam-lat", "Move left / right",
+                "Centred axis for trucking sideways relative to the camera.", "FreeCameraSideways");
+            AddFreeCamAxis(rows, "freecam-vert", "Move up / down",
+                "Centred axis for raising and lowering camera altitude.", "FreeCameraVertical");
+            AddFreeCamAxis(rows, "freecam-yaw", "Pan left / right (Yaw)",
+                "Centred axis for turning the camera left and right.", "FreeCameraYaw");
+            AddFreeCamAxis(rows, "freecam-pitch", "Tilt up / down (Pitch)",
+                "Centred axis for pitching the camera up and down.", "FreeCameraPitch");
+            AddFreeCamAxis(rows, "freecam-roll", "Roll",
+                "Centred axis for banking the camera horizon left and right.", "FreeCameraRoll", true);
+            return rows;
+        }
+
         Row Line(std::string id, std::string label, std::string description, std::string text)
         {
             Row row{ Kind::Text, std::move(id), std::move(label), std::move(description) };
@@ -1054,12 +1133,14 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
             static Page buttons{ "ship-buttons", "Ship Buttons", "Bind buttons and hats to ship actions.", "Flight", ButtonRows() };
             static Page settings{ "settings-file", "Settings File", "Where your settings came from, and how to start fresh.", "Setup", SettingsRows() };
             static Page look{ "look", "Look", "Head tracking and looking around the cockpit.", "Look and Aim", LookRows() };
-            g_pages = { &throttle, &axes, &reticle, &buttons, &look, &settings };
+            static Page freeCamera{ "free-camera", "Free Camera", "Fly Starfield's free camera (tfc) with your HOTAS.", "Look and Aim", FreeCameraRows() };
+            g_pages = { &throttle, &axes, &reticle, &buttons, &look, &freeCamera, &settings };
             RegisterPage(*api, throttle);
             RegisterPage(*api, axes);
             RegisterPage(*api, reticle);
             RegisterPage(*api, buttons);
             RegisterPage(*api, look);
+            RegisterPage(*api, freeCamera);
             RegisterPage(*api, settings);
             {
                 const std::scoped_lock lock{ throttle.mutex, axes.mutex, reticle.mutex, look.mutex };

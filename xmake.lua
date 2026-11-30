@@ -98,6 +98,8 @@ local release_sources = {
     "src/runtime/DirectInputProvider.cpp",
     "src/runtime/AimRestriction.cpp",
     "src/runtime/CameraLook.cpp",
+    "src/runtime/FreeCamera.cpp",
+    "src/runtime/FreeCameraAxes.cpp",
     "src/runtime/LookAxes.cpp",
     "src/runtime/OpenTrackProvider.cpp",
     "src/runtime/FlightAxes.cpp",
@@ -247,6 +249,16 @@ target("look_axes_test", function()
     add_includedirs("include")
     add_files("src/runtime/LookAxes.cpp", "src/runtime/LegacyHotasToken.cpp",
         "src/runtime/ShipBindings.cpp", "tests/LookAxesTests.cpp")
+end)
+
+target("freecam_axes_test", function()
+    set_kind("binary")
+    set_default(false)
+    add_tests("config_smoothing_and_integration")
+    add_includedirs("include")
+    add_files("src/runtime/FreeCameraAxes.cpp", "src/runtime/FlightAxes.cpp",
+        "src/runtime/LegacyHotasToken.cpp", "src/runtime/ShipBindings.cpp",
+        "tests/FreeCameraAxesTests.cpp")
 end)
 
 target("aim_restriction_policy_test", function()

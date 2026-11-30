@@ -12,6 +12,8 @@
 #include "runtime/FlightOutput.h"
 #include "runtime/FlightTelemetry.h"
 #include "runtime/FlightSignals.h"
+#include "runtime/FreeCamera.h"
+#include "runtime/FreeCameraAxes.h"
 #include "runtime/LookAxes.h"
 #include "runtime/ShipControlCore.h"
 #include "runtime/ShipOutputs.h"
@@ -130,10 +132,15 @@ namespace AbsoluteControl::Runtime
                 down(VK_SHIFT) == chord->shift;
         }
 
-        // Look axes take axis slots 10 to 15, two per axis; its buttons take button slots 0 and 1.
+        // Look axes take slots 10 to 15 (two per axis); Free Camera axes take slots 16 to 22.
+        // Buttons 0..1 are Look, 2..4 are Free Camera.
         constexpr std::size_t kLookSlot = 10;
+        constexpr std::size_t kFreeCamAxisSlot = 16;
         constexpr std::size_t kRecentreButton = 0;
         constexpr std::size_t kToggleButton = 1;
+        constexpr std::size_t kFreeCamToggleButton = 2;
+        constexpr std::size_t kFreeCamLockButton = 3;
+        constexpr std::size_t kFreeCamResetRollButton = 4;
 
         void SendOutput(const ShipActionOutputSpec& output, bool down)
         {
@@ -271,6 +278,8 @@ namespace AbsoluteControl::Runtime
                 std::shared_ptr<const LookConfig> look;
                 bool lookOutput{};
                 std::optional<KeyChord> recentreKey, toggleKey;
+                std::shared_ptr<const FreeCameraConfig> freeCam;
+                std::optional<KeyChord> freeCamToggleKey;
             };
             // Everything that comes from the settings and the game's key bindings. Run again
             // whenever either changes, so the menu and the game's own rebind screen both take
@@ -347,6 +356,28 @@ namespace AbsoluteControl::Runtime
                 Log::Event("look_config", std::format("enabled={} axes={} output={} cone={:.0f} head_tracking_plugin={}",
                     look->enabled ? 1 : 0, anyLook ? 1 : 0, loaded.lookOutput ? 1 : 0, look->firingCone, headTrackingPlugin ? 1 : 0));
                 loaded.look = look;
+
+                const auto freeCam = std::make_shared<const FreeCameraConfig>(LoadFreeCameraConfig(ini));
+                const std::array<const ConfiguredBinding*, 7> freeCamAxes{
+                    &freeCam->forward.binding, &freeCam->sideways.binding, &freeCam->vertical.binding,
+                    &freeCam->yaw.binding, &freeCam->pitch.binding, &freeCam->roll.binding,
+                    &freeCam->speedLimitAxis
+                };
+                std::size_t freeCamBoundCount{};
+                for (std::size_t index = 0; index < freeCamAxes.size(); ++index) {
+                    loaded.core->SetAxisBinding(kFreeCamAxisSlot + index, *freeCamAxes[index]);
+                    if (index < 6 && freeCamAxes[index]->status == BindingStatus::Bound) ++freeCamBoundCount;
+                }
+                loaded.core->SetButtonBinding(kFreeCamToggleButton, freeCam->toggleButton);
+                loaded.core->SetButtonBinding(kFreeCamLockButton, freeCam->lockRotationButton);
+                loaded.core->SetButtonBinding(kFreeCamResetRollButton, freeCam->resetRollButton);
+                loaded.freeCamToggleKey = ParseKeyChord(freeCam->toggleKey);
+                Log::Event("freecam_config", std::format("enabled={} axes={} speed_axis={} move={:.0f} turn={:.0f} smooth={:.0f} curve={:.0f} roll={}",
+                    freeCam->enabled ? 1 : 0, freeCamBoundCount,
+                    freeCam->speedLimitAxis.status == BindingStatus::Bound ? 1 : 0,
+                    freeCam->moveSpeed, freeCam->turnSpeed, freeCam->smoothing * 100.0F,
+                    freeCam->curve * 100.0F, freeCam->rollEnabled ? 1 : 0));
+                loaded.freeCam = freeCam;
                 return loaded;
             };
 
@@ -383,6 +414,7 @@ namespace AbsoluteControl::Runtime
                     auto& telemetry = FlightTelemetry::Shared();
                     std::optional<std::string> axisToken;
                     bool flightLive{};
+                    bool targetLocked{};
                     InputIdentifier identifier;
                     LookMixer look;
                     auto& lookTelemetry = FlightTelemetry::Look();
@@ -391,6 +423,13 @@ namespace AbsoluteControl::Runtime
                     bool lookInstallTried{};
                     bool recentreWasDown{}, toggleWasDown{};
                     std::uint64_t lastLookTick{};
+                    bool freeCamOn = false;
+                    bool freeCamToggleWasDown = false;
+                    bool freeCamResetRollWasDown = false;
+                    bool freeCamInstallTried = false;
+                    bool freeCamDriving = false;
+                    FreeCameraMixer freeCamMixer;
+                    std::uint64_t lastFreeCamTick{};
                     while (!stop.stop_requested()) {
                         const auto now = BackendRuntime::Now();
                         // The game saves a rebind to its file; the menu bumps the generation.
@@ -409,6 +448,9 @@ namespace AbsoluteControl::Runtime
                             targetPulse.reset();
                             FlightOutput::Suspend();
                             CameraLook::Clear();
+                            FreeCamera::Clear();
+                            freeCamMixer.Reset();
+                            freeCamDriving = false;
                             lookTurning = false;
                             *boostButton = false;
                             flightLive = false;
@@ -433,6 +475,12 @@ namespace AbsoluteControl::Runtime
                             observation.inputActive = signals->active != 0 && GameHasFocus();
                         }
                         *targeting = observation.targeting;
+                        // A target lock, read from the HUD's selected target. Logged on change so a
+                        // flight shows it agrees with what the player saw.
+                        if (const bool locked = signals && signals->target != 0; locked != targetLocked) {
+                            targetLocked = locked;
+                            Log::Event("target_lock", std::format("locked={}", locked ? 1 : 0));
+                        }
                         core->Tick(devices, observation, now);
                         identifier.Tick(devices, now);
                         WalkSpeedRuntime::Tick(signals, core->AxisValue(), now);
@@ -539,9 +587,64 @@ namespace AbsoluteControl::Runtime
                             }
                         }
 
+                        bool freeCamActive = false;
+                        {
+                            const bool focus = GameHasFocus();
+                            const bool fcToggleDown = core->ButtonDown(kFreeCamToggleButton) ||
+                                (focus && ChordDown(current.freeCamToggleKey));
+                            if (fcToggleDown && !freeCamToggleWasDown) {
+                                freeCamOn = !freeCamOn;
+                                freeCamMixer.Reset();
+                                if (!freeCamOn) FreeCamera::Clear();
+                                Log::Event("freecam_toggle", std::format("on={}", freeCamOn ? 1 : 0));
+                            }
+                            freeCamToggleWasDown = fcToggleDown;
+
+                            if (current.freeCam->enabled && freeCamOn && !freeCamInstallTried) {
+                                freeCamInstallTried = true;
+                                FreeCamera::Install();
+                            }
+
+                            const bool inFreeCamState = signals && signals->cam >= 0x0D && signals->cam <= 0x10;
+                            freeCamActive = current.freeCam->enabled && freeCamOn &&
+                                FreeCamera::Ready() && focus && inFreeCamState;
+
+                            const bool fcResetRollDown = core->ButtonDown(kFreeCamResetRollButton);
+                            if (fcResetRollDown && !freeCamResetRollWasDown && freeCamActive) {
+                                FreeCamera::ResetRoll();
+                                Log::Event("freecam_reset_roll", "");
+                            }
+                            freeCamResetRollWasDown = fcResetRollDown;
+
+                            const float fcDt = lastFreeCamTick ? static_cast<float>(now - lastFreeCamTick) / 1e9F : 0.008F;
+                            lastFreeCamTick = now;
+                            const FreeCameraInputs fcInputs{
+                                axis(kFreeCamAxisSlot + 0),
+                                axis(kFreeCamAxisSlot + 1),
+                                axis(kFreeCamAxisSlot + 2),
+                                axis(kFreeCamAxisSlot + 3),
+                                axis(kFreeCamAxisSlot + 4),
+                                axis(kFreeCamAxisSlot + 5),
+                                axis(kFreeCamAxisSlot + 6),
+                            };
+                            const auto fcRates = freeCamMixer.Tick(*current.freeCam, fcInputs,
+                                fcDt, freeCamActive, core->ButtonDown(kFreeCamLockButton));
+                            if (freeCamActive) {
+                                FreeCamera::Publish(fcRates);
+                            } else if (freeCamDriving) {
+                                FreeCamera::Clear();
+                            }
+                            if (freeCamActive != freeCamDriving) {
+                                freeCamDriving = freeCamActive;
+                                Log::Event("freecam_drive", std::format("active={} cam=0x{:X}",
+                                    freeCamActive ? 1 : 0, signals ? signals->cam : 0xFFU));
+                            }
+                        }
+
                         // Camera state 0xA is the take-off, docking and undocking cutscene.
+                        // Suppress ship flight outputs while HOTAS Free Camera is driving tfc.
                         const bool allowed = current.flightOutput && core->GateOpen() && signals &&
-                            signals->clusterAddress && signals->cam != 0xA;
+                            signals->clusterAddress && signals->cam != 0xA && !freeCamActive;
                         telemetry.piloting.store(allowed, std::memory_order_relaxed);
                         if (current.flightOutput && allowed != flightLive) {
                             flightLive = allowed;
@@ -558,7 +661,7 @@ namespace AbsoluteControl::Runtime
                         }
                         if (allowed) {
                             FlightOutput::Apply(*flight, frame, { signals->managerAddress, signals->clusterAddress },
-                                frame.boost || *boostButton, mouseSteeringOwned, observation.targeting, now);
+                                frame.boost || *boostButton, mouseSteeringOwned, targetLocked || observation.targeting, now);
                             // Strafing needs the game's flight mode key held, and the lever's boost
                             // zone presses the booster key.
                             held->Set(strafeKey, kStrafeOwner, frame.strafeModifier);
@@ -572,6 +675,7 @@ namespace AbsoluteControl::Runtime
                     }
                     FlightOutput::Suspend();
                     CameraLook::Clear();
+                    FreeCamera::Clear();
                     held->ReleaseAll();
                 });
             Log::Event(started ? "control_loop_started" : "control_loop_failed", "output=sendinput");
