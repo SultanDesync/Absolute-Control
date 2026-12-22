@@ -1088,11 +1088,11 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
         std::vector<Row> DecoupledRows()
         {
             std::vector<Row> rows;
-            rows.push_back(Header("decoupled-about", "Decoupled 6DoF Flight",
+            rows.push_back(Header("decoupled-about", "Decoupled 6DoF Flight (Experimental)",
                 "Bespoke 6DoF Newtonian fighter flight model with dual-stick zero-center coasting, "
                 "custom overheat boost, parking brake, and G-force blackout/redout simulation."));
             rows.push_back({ Kind::Toggle, "decoupled-enabled", "Enabled",
-                "Enable the 6DoF decoupled flight module.", "DecoupledFlight", "Enabled", 1.0 });
+                "Enable experimental Decoupled and Full Newtonian flight.", "DecoupledFlight", "Enabled", 1.0 });
             rows.push_back(Line("decoupled-ship-status", "Active ship",
                 "Live ship identity, Avro Arrow / Parasite Bay link status, and per-ship list status.", ""));
             rows.push_back({ Kind::Action, "decoupled-toggle-ship", "Toggle 6DoF for current ship",
@@ -1434,7 +1434,7 @@ namespace AbsoluteControlPanelResearch::Ui::FlightPages
             // The menu keeps pointers into these for as long as the game runs.
             static Page throttle{ "throttle", "Throttle", "Bind the lever and set its zones by feel.", "Flight", ThrottleRows() };
             static Page axes{ "flight-axes", "Flight Axes", "Bind and shape pitch, yaw, roll and strafe.", "Flight", AxisRows() };
-            static Page decoupled{ "decoupled-6dof", "Decoupled 6DoF", "6DoF Fighter flight model, overheat boost and G-sim.", "Flight", DecoupledRows() };
+            static Page decoupled{ "decoupled-6dof", "Decoupled 6DoF", "Experimental 6DoF flight, overheat boost and G-sim.", "Flight", DecoupledRows() };
             static Page decoupledInputs{ "decoupled-inputs", "6DoF & Arrow Inputs", "Dedicated dual-stick axes for 6DoF and optional Avro Arrow overrides.", "Flight", DecoupledInputsRows() };
             static Page reticle{ "reticle", "Reticle", "Choose what moves the aiming reticle.", "Flight", ReticleRows() };
             static Page buttons{ "ship-buttons", "Ship Buttons", "Bind buttons and hats to ship actions.", "Flight", ButtonRows() };

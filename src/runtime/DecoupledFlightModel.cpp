@@ -883,10 +883,11 @@ namespace AbsoluteControl::Runtime
         continuing = false;
         boost.Reset();
         gStrain.Reset();
-        maxLimit = {};
+        forwardAuthority = 0.0F;
+        boostCap = 0.0F;
+        resumeGuardSeconds = 0.0F;
         maxAngularLimit = {};
         maxYawRate = 0.0F;
-        maxCap = 0.0F;
         maxStrafeTarget[0] = 1.0F;
         maxStrafeTarget[1] = 1.0F;
     }
@@ -911,13 +912,21 @@ namespace AbsoluteControl::Runtime
         const bool boostCmd = pilotOut ? false : in.boostRequested;
 
         if (in.powered && !in.nativeBoost) {
-            phys.maxLimit.x = std::max(phys.maxLimit.x, in.limits.x);
-            phys.maxLimit.y = std::max(phys.maxLimit.y, in.limits.y);
-            phys.maxLimit.z = std::max(phys.maxLimit.z, in.limits.z);
+            // Cruise can leave inflated values on the same ship after control returns.
+            // Ignore increases during handoff. Use the latest valid unboosted sample
+            // thereafter so even a late Cruise sample cannot become a permanent peak.
+            const auto observe = [&](float& saved, float sample) {
+                if (sample > 0.0F && std::isfinite(sample) &&
+                    (saved == 0.0F || sample <= saved || phys.resumeGuardSeconds <= 0.0F)) {
+                    saved = sample;
+                }
+            };
+            observe(phys.forwardAuthority, in.limits.y);
+            observe(phys.boostCap, in.boostSpeed);
+            phys.resumeGuardSeconds = std::max(0.0F, phys.resumeGuardSeconds - dt);
         }
         phys.maxStrafeTarget[0] = std::max(phys.maxStrafeTarget[0], std::abs(in.nativeTargetVel.x));
         phys.maxStrafeTarget[1] = std::max(phys.maxStrafeTarget[1], std::abs(in.nativeTargetVel.z));
-        phys.maxCap = std::max(phys.maxCap, in.boostSpeed);
         if (in.powered) {
             phys.maxAngularLimit.x = std::max(phys.maxAngularLimit.x, in.angularLimits.x);
             phys.maxAngularLimit.y = std::max(phys.maxAngularLimit.y, in.angularLimits.y);
@@ -998,7 +1007,7 @@ namespace AbsoluteControl::Runtime
         const Vec3 worldVel{ static_cast<float>(anchor[0]), static_cast<float>(anchor[1]), static_cast<float>(anchor[2]) };
         const float speed = Norm(worldVel);
         const float cap = tuning.maxSpeed > 0.0F ? tuning.maxSpeed :
-            (phys.maxCap > 0.0F ? phys.maxCap :
+            (phys.boostCap > 0.0F ? phys.boostCap :
                 (in.boostSpeed > 0.0F ? in.boostSpeed :
                     (in.forwardCap > 0.0F ? in.forwardCap * 4.0F : kArrowBaseMaxSpeed)));
 
@@ -1012,8 +1021,8 @@ namespace AbsoluteControl::Runtime
         out.boostOverheated = phys.boost.overheated;
 
         const float baseForwardForce = tuning.useArrowBaseline ?
-            std::max(phys.maxLimit.y, kArrowBaseForwardAuthority) :
-            (phys.maxLimit.y > 0.0F ? phys.maxLimit.y : in.limits.y);
+            std::max(phys.forwardAuthority, kArrowBaseForwardAuthority) :
+            (phys.forwardAuthority > 0.0F ? phys.forwardAuthority : in.limits.y);
         const BodyLimits limits = ComputeAuthority(baseForwardForce, tuning, boostStep.multiplier);
 
         Vec3 accelWorld{};

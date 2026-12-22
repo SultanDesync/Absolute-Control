@@ -4,7 +4,7 @@ Flight controls for Starfield: HOTAS and HOSAS flight, decoupled 6DoF Newtonian 
 head tracking, analog free camera, and walk speed, built on one input bus and configured
 through a native in-game menu.
 
-> **Status: 1.0.0.** It replaces AbsoluteHOTAS and Absolute Head Tracking: remove both before
+> **Status: 1.0.1.** It replaces AbsoluteHOTAS and Absolute Head Tracking: remove both before
 > installing it. AbsoluteZero stays a separate mod and works beside it. The 0.3 suite's
 > source is on [`release/0.3`](../../tree/release/0.3) and tag `v0.3.0-beta.1`.
 
@@ -20,7 +20,7 @@ the flight-control features and the native menu, and drops the platform.
 | In | Out |
 |---|---|
 | HOTAS / HOSAS axes, lever throttle, and double-bound ship buttons | The SDK, component catalog and menu code generator |
-| Decoupled 6DoF & Full Newtonian flight model (with Avro Arrow / *Ready from Orbit* link) | Third-party module support |
+| Experimental Decoupled 6DoF & Full Newtonian flight model (with Avro Arrow / *Ready from Orbit* link) | Third-party module support |
 | Head tracking (OpenTrack) and weapon field-of-fire limit | Macros |
 | Analog HOTAS Free Camera (`tfc`) with speed-limit lever and horizon roll | Absolute Power |
 | Native Scaleform menu, HUD gauges (`AbsoluteWalkGauge`, `AbsoluteFlightMarker`), and INI importer | Absolute Workbench, the external configurator, research tooling |
@@ -72,7 +72,7 @@ The design record behind these choices is in [`docs/history/`](docs/history/).
 
 - Six flight axes with shaping, a lever throttle with idle, reverse, cruise and boost zones,
   roll and sideways strafe together, and the pilot gate.
-- Decoupled 6DoF & Full Newtonian flight model: per-ship, Avro Arrow, or all-ships scope;
+- Experimental Decoupled 6DoF & Full Newtonian flight with per-ship, Avro Arrow, or all-ships scope,
   dedicated 6DoF and bespoke Arrow HOSAS inputs (with KBM fallback); overheat boost;
   yielding/latched space brake; optional coupled assist; G-force blackout/redout; TVI HUD
   overlay; and *Ready from Orbit* Parasite Bay console sync.

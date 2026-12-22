@@ -269,6 +269,52 @@ namespace
         return true;
     }
 
+    bool CruiseDoesNotRaiseShipLimits()
+    {
+        DecoupledPhysicsState phys;
+        DecoupledTuning tuning;
+        tuning.jerkLimit = 0.0F; // Expose the actual thrust limit on the first frame.
+        tuning.gEffectsEnabled = false;
+        auto in = MakeBaseInput();
+        in.thrustInput.y = 1.0F;
+        const auto before = StepDecoupledFlight(phys, in, tuning, IdentityMat(), 0.05F);
+        CHECK(Near(before.localAccel.y, 60.0F));
+
+        // Same ship, stock integrator during Cruise, then several stale frames on return.
+        phys.BreakContinuity();
+        auto stale = in;
+        stale.limits.y = 6000.0F;
+        stale.boostSpeed = 9000.0F;
+        for (int i = 0; i < 5; ++i) {
+            const auto resumed = StepDecoupledFlight(phys, stale, tuning, IdentityMat(), 0.05F);
+            CHECK(!resumed.fault && Near(resumed.localAccel.y, before.localAccel.y));
+        }
+        in.localVelocity.y = in.boostSpeed;
+        const auto capped = StepDecoupledFlight(phys, in, tuning, IdentityMat(), 0.05F);
+        CHECK(capped.capActive && Near(capped.localAccel.y, 0.0F));
+        in.localVelocity = {};
+        const auto after = StepDecoupledFlight(phys, in, tuning, IdentityMat(), 0.05F);
+        CHECK(Near(after.localAccel.y, before.localAccel.y));
+
+        // A delayed spike outside the handoff window must also clear on the next good sample.
+        for (int i = 0; i < 12; ++i) {
+            CHECK(!StepDecoupledFlight(phys, in, tuning, IdentityMat(), 0.05F).fault);
+        }
+        stale.thrustInput = {};
+        CHECK(!StepDecoupledFlight(phys, stale, tuning, IdentityMat(), 0.05F).fault);
+        const auto recovered = StepDecoupledFlight(phys, in, tuning, IdentityMat(), 0.05F);
+        CHECK(Near(recovered.localAccel.y, before.localAccel.y));
+        CHECK(Near(phys.boostCap, in.boostSpeed));
+
+        // A real ship change must still pick up the new ship's performance immediately.
+        phys.Reset();
+        in.limits.y = 95.0F;
+        in.boostSpeed = 800.0F;
+        const auto other = StepDecoupledFlight(phys, in, tuning, IdentityMat(), 0.05F);
+        CHECK(Near(other.localAccel.y, 95.0F));
+        return true;
+    }
+
     bool BoostHeatOverheatAndRelight()
     {
         BoostBudget budget;
@@ -621,6 +667,7 @@ int main()
     if (!ConfigRoundTrip()) return 1;
     if (!DualStickCoastingAndFighterRatios()) return 1;
     if (!AccelerationFadeMomentumParityAndBleed()) return 1;
+    if (!CruiseDoesNotRaiseShipLimits()) return 1;
     if (!BoostHeatOverheatAndRelight()) return 1;
     if (!ParkingBrakeLatchedVsHeldYielding()) return 1;
     if (!GSimulationBlackoutAndNegativeGRedout()) return 1;

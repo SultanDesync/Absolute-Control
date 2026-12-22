@@ -214,27 +214,25 @@ namespace AbsoluteControl::Runtime::FlightOutput
             return PatchJump(target, memory);
         }
 
-        // Over one 5-byte "vmovss [reg+disp],xmm": stores our value while the gate is active,
-        // otherwise replays the game's instruction. storeOpcode is 0x48 for rax, 0x4A for rdx.
-        bool InstallStoreGate(std::uintptr_t target, std::uint8_t storeOpcode, std::uint8_t displacement,
+        // Over one 5-byte "vmovss [reg+disp],xmm": loads our value into the same xmm register
+        // while the gate is active, then replays the game's store. Updating xmm1/xmm3 keeps
+        // Starfield's trailing bInvertYValues/bInvertXValues checks (which negate and re-store
+        // xmm1/xmm3) operating on our value instead of clobbering [rax+64]/[rax+60] with 0.
+        bool InstallStoreGate(std::uintptr_t target, std::uint8_t xmmLoadModRm,
             const volatile std::uint32_t* bits, const volatile std::uint8_t* active)
         {
             auto* memory = AllocateNear(target);
             if (!memory) return false;
             Assembler code{ memory };
-            code.Bytes({ 0x51, 0x9C });
+            code.Bytes({ 0x51, 0x9C });                         // push rcx; pushfq
             code.LoadRcx(active);
-            code.Bytes({ 0x80, 0x39, 0x00 });
+            code.Bytes({ 0x80, 0x39, 0x00 });                   // cmp byte ptr [rcx],0
             const auto inactive = code.ShortJump(0x74);
             code.LoadRcx(bits);
-            code.Bytes({ 0x8B, 0x09, 0x89, storeOpcode, displacement }); // mov ecx,[rcx]; mov [reg+disp],ecx
-            const auto done = code.ShortJump(0xEB);
+            code.Bytes({ 0xC5, 0xFA, 0x10, xmmLoadModRm });     // vmovss xmmN,[rcx]
             code.Land(inactive);
-            code.Bytes({ 0x9D, 0x59 });
+            code.Bytes({ 0x9D, 0x59 });                         // popfq; pop rcx
             code.Copy(reinterpret_cast<const void*>(target), 5);
-            code.JumpTo(target + 5);
-            code.Land(done);
-            code.Bytes({ 0x9D, 0x59 });
             code.JumpTo(target + 5);
             return PatchJump(target, memory);
         }
@@ -321,9 +319,9 @@ namespace AbsoluteControl::Runtime::FlightOutput
             }
             const auto block = reinterpret_cast<std::uintptr_t>(found);
             // Pitch, yaw and vertical first: the lateral gate is the one another mod may hold.
-            const bool ok = InstallStoreGate(block + 25, 0x48, 0x64, &g_pitchBits, &g_pitchActive) &&
-                InstallStoreGate(block + 20, 0x48, 0x60, &g_yawBits, &g_yawActive) &&
-                InstallStoreGate(block + 15, 0x4A, 0x04, &g_verticalBits, &g_verticalActive) &&
+            const bool ok = InstallStoreGate(block + 25, 0x09, &g_pitchBits, &g_pitchActive) &&
+                InstallStoreGate(block + 20, 0x19, &g_yawBits, &g_yawActive) &&
+                InstallStoreGate(block + 15, 0x11, &g_verticalBits, &g_verticalActive) &&
                 InstallLateralGate(block + 7);
             Log::Event("flight_gates", std::format("installed={} block=0x{:X}", ok ? 1 : 0, block - text.module));
             return ok;
@@ -622,16 +620,19 @@ namespace AbsoluteControl::Runtime::FlightOutput
         const bool steer = frame.pitchYawBound && !mouseSteeringOwned;
         // With a target held the aim point belongs to the game's auto-aim. The stick still
         // steers, through the pitch and yaw lanes, even when it normally steers by the aim.
-        const bool ownAim = source && !mouseSteeringOwned && !targetHeld;
+        // If the direct steering gates did not install, keep FlightStick on the aim path
+        // rather than dropping pitch and yaw onto unhooked lanes.
+        const bool releaseAim = targetHeld && (g_result.steeringGates || config.reticle != ReticleMode::FlightStick);
+        const bool ownAim = source && !mouseSteeringOwned && !releaseAim;
         const bool throughAim = steer && ownAim && config.reticle == ReticleMode::FlightStick;
         g_yawBits = std::bit_cast<std::uint32_t>(frame.yaw);
         g_pitchBits = std::bit_cast<std::uint32_t>(frame.pitch);
         g_yawActive = steer && !throughAim ? 1 : 0;
         g_pitchActive = steer && !throughAim ? 1 : 0;
-        if (targetHeld != g_aimReleased) {
-            g_aimReleased = targetHeld;
-            Log::Event("flight_aim_released", std::format("released={} reticle={}", targetHeld ? 1 : 0,
-                static_cast<int>(config.reticle)));
+        if (releaseAim != g_aimReleased) {
+            g_aimReleased = releaseAim;
+            Log::Event("flight_aim_released", std::format("released={} reticle={} gates={}", releaseAim ? 1 : 0,
+                static_cast<int>(config.reticle), g_result.steeringGates ? 1 : 0));
         }
         // Written every tick otherwise, so stray mouse movement can't shift the reticle. With
         // AbsoluteZero installed the mouse steers and the aim point is left to it. Once the

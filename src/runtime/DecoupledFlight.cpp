@@ -232,7 +232,9 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
             const bool powered = forwardCap > 0.0F || backCap > 0.0F;
 
             const CommandFrame cmd = LoadCommandSnapshot();
-            if (!g_allowed.load(std::memory_order_acquire) || cmd.mode == DecoupledFlightMode::Off || !(a_dt > 0.0F)) {
+            // Cruise can start between the control loop's gate check and this physics step.
+            if (!g_allowed.load(std::memory_order_acquire) || cmd.mode == DecoupledFlightMode::Off ||
+                !(a_dt > 0.0F) || InCruiseOrFarTravel()) {
                 g_phys.BreakContinuity();
                 g_stockIntegrate(a_state, a_dt);
                 return;
@@ -286,12 +288,21 @@ namespace AbsoluteControl::Runtime::DecoupledFlight
                 }
             }
 
+            const bool starting = !g_phys.continuing;
+            const bool guarding = g_phys.resumeGuardSeconds > 0.0F;
             const auto out = StepDecoupledFlight(g_phys, stepIn, cmd.tuning, delta, a_dt);
             if (out.fault) {
                 g_faults.fetch_add(1, std::memory_order_relaxed);
                 g_allowed.store(false, std::memory_order_release);
                 g_stockIntegrate(a_state, a_dt);
                 return;
+            }
+
+            if (starting || (guarding && g_phys.resumeGuardSeconds == 0.0F)) {
+                Log::Event("decoupled_limits", std::format(
+                    "phase={} native_accel={:.2f} native_cap={:.2f} saved_accel={:.2f} saved_cap={:.2f} native_boost={} powered={}",
+                    starting ? "start" : "settled", limits.y, boostSpeed, g_phys.forwardAuthority,
+                    g_phys.boostCap, nativeBoost ? 1 : 0, powered ? 1 : 0));
             }
 
             WriteVec3(state, 0xD0, out.localVelocity);

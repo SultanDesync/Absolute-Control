@@ -304,10 +304,11 @@ namespace AbsoluteControl::Runtime
         bool continuing{ false };
         BoostBudget boost{};
         GStrainState gStrain{};
-        Vec3 maxLimit{};
+        float forwardAuthority{};
+        float boostCap{};
+        float resumeGuardSeconds{};
         Vec3 maxAngularLimit{};
         float maxYawRate{};
-        float maxCap{};
         float maxStrafeTarget[2]{ 1.0F, 1.0F };
 
         void Reset() noexcept;
@@ -315,6 +316,8 @@ namespace AbsoluteControl::Runtime
         {
             continuing = false;
             prevPilotAccelWorld = {};
+            // Keep flying on the known ship limits while stock flight hands control back.
+            resumeGuardSeconds = 0.5F;
         }
     };
 
